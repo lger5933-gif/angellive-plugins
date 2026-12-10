@@ -131,13 +131,13 @@ node scripts/verify-plugins.mjs huya [房间号]
 - 搜索：`search.cdn.huya.com`，关键词「英雄联盟」20 条。
 - 房间详情/直播状态：`m.huya.com/10188` 解析 `window.HNF_GLOBAL_INIT`，
   `eLiveStatus=2`（直播中），3 路流（AL/TX/HS）、6 档清晰度（蓝光30M/20M/8M/4M/超清/流畅）。
-- 播放（v1.1.0）：改用 `www.huya.com/<roomId>` 网页端 `hyPlayerConfig` 的
+- 播放（v1.2.0）：HLS 优先。`www.huya.com/<roomId>` 网页端 `hyPlayerConfig` 的
   `gameStreamInfoList` + `vMultiStreamInfo`，anticoide 直接用页面下发的
-  `sFlvAntiCode`（`ctype=huya_live`，不重算）。3 路 CDN × 6 档 = 18 个播放地址。
-  实测超清流 `r_frame_rate=avg_frame_rate=30/1`，干净顺播（见已知缺口第 1 条）。
-  示例流：
-  `http://al.flv.huya.com/src/333393123-333393123-1431912559996305408-666909702-10057-A-0-1-imgplus.flv?wsSecret=…`
-  实测 `HTTP 200 video/x-flv`，前 3 字节 `FLV`。
+  `sFlvAntiCode`（`ctype=huya_live`，不重算）。HLS 只取 TX 线（实测 AL 403、
+  HS 404），URL 为 `{tx.hls.huya.com}/src/{streamName}.m3u8?{anticoide}[&ratio=N]`，
+  ratio 照样选清晰度（分片名带 `_<bitRate>` 后缀）；超清 m3u8 实测 HTTP 200，
+  有效播放列表。FLV 三路（AL/TX/HS）保留作备选，超清实测
+  `r_frame_rate=avg_frame_rate=30/1`。高档位本身是真 2K 60fps，见已知缺口第 1 条。
 - 分享解析：`huya.com/10188` → 正确详情。
 - 弹幕：**暂不支持**。虎牙弹幕走 Tars 二进制协议（wss + TUP 编码），
   无法用沙盒 JS 以合理成本实现；`manifest.json` 里 `capabilities.danmaku`
@@ -145,7 +145,7 @@ node scripts/verify-plugins.mjs huya [房间号]
 
 ## 已知缺口（须在真机 / App 内确认）
 
-1. **虎牙播放卡顿 / 撕裂（v1.1.0 已修）**：2026-12-10 用户实测：虎牙特别卡，B 站/斗鱼/抖音都不卡。根因是移动端（m.huya.com，`ctype=tars_mobile`）返回的 FLV 流帧率元数据不一致——声明 60fps、实际只出 30fps（流畅档 24fps），App 按 60fps 渲染会撕裂卡顿。v1.1.0 改用网页端（www.huya.com）`hyPlayerConfig` 的 `gameStreamInfoList`，anticoide 直接用页面下发的 `sFlvAntiCode`（`ctype=huya_live`），实测流为干净的 30/30（超清 1280×720），顺播。已排除：去 `&codec=264` 无效；HLS（.m3u8）用同一套 anticode 一律 403。
+1. **虎牙播放卡顿 / 无限重复（v1.2.0 改走 HLS）**：2026-12-10 用户实测：虎牙特别卡，还会无限重复（画面/弹幕重影循环），B 站/斗鱼/抖音都不卡；且原装插件也一样卡，说明不是取流问题，是 App 的 FLV 播放器处理虎牙 FLV 有问题。另：高档位（蓝光30M/20M）本身就是真 2K 60fps（2560×1440，60.29fps，约 4.2Mb/s），低档位（超清）才是 720p 30fps；v1.1.0 的网页端流超清实测 30/30 干净，但 FLV 在 App 内仍卡。v1.2.0 改为 HLS 优先：iOS 原生支持 HLS，实测只有 TX 线的 HLS 可用（AL 403、HS 404），用同一套网页端 anticode（huya_live），ratio 参数照样选清晰度；FLV 三路保留作备选。已排除：去 `&codec=264` 无效；HLS 用移动端 anticode 一律 403。
 2. **B 站弹幕**：协议已实现但未真实连通过 wss，进 App 后看弹幕是否出现。
    若不出，先看 `getDanmuInfo` 的 token/host 是否拿到（房间详情里已顺手拿过），
    再考虑把认证包 `protover` 由 2 改 1（明文）或 3（brotli，需另行打包解码器）。
