@@ -1,1 +1,54 @@
-{"apiVersion":1,"auth":{"required":false},"capabilities":{"categories":"available","danmaku":"unavailable","liveState":"available","playback":"available","roomDetail":"available","rooms":"available","search":"available","shareResolve":"available"},"changelog":["1.3.0：播放改用订阅（CatPaw）验证的取流方式：mp.huya.com profileRoom + 匿名登录拿真 UID + fm/md5 重算签名（匿名登录失败时用随机 uid 兜底）；HLS 优先（TX/HS 两路），FLV 三路作备选；最高档蓝光 8M 沙盒实测 1080p 真 60fps；另保留网页端 TX HLS 线路（含蓝光 20M，实测 1080p 真 60fps）；AL 的 HLS 沙盒实测 403 故不列出","1.2.0：播放改为 HLS 优先（TX 线，iOS 原生支持），FLV 三路保留作备选","1.1.0：播放改用网页端（www.huya.com）hyPlayerConfig 的 gameStreamInfoList，anticoide 直接用页面下发的 sFlvAntiCode（ctype=huya_live）；修复移动端流 60/30 帧率不一致导致的撕裂卡顿，网页端流为干净的 30/30","1.0.0：初始版本：分类、房间列表、搜索、播放；播放解析 m.huya.com 房间页的 HNF_GLOBAL_INIT，用移动端 anticode 算法（随机 uid）重算签名；弹幕暂不支持"],"displayName":"虎牙直播","entry":"index.js","hostBehavior":{"externalRoomURLTemplate":"https://www.huya.com/{roomId}","favoriteIdentityKey":"roomId","liveStateFailureFallback":"unknow","playableLiveStates":["live"],"preserveFavoriteRoomInfoOnRefresh":true,"supportsLiveEndPolling":true,"themeColor":"#FF8C00"},"liveTypes":["huya"],"platformDescription":"虎牙直播平台（自建插件，无需登录；弹幕暂不支持，Tars 协议无法在沙盒 JS 内实现）","pluginId":"huya","preloadScripts":["md5.js"],"shareResolve":{"hosts":["www.huya.com","m.huya.com"],"keywords":["虎牙"]},"version":"1.3.0"}
+{
+  "apiVersion": 1,
+  "auth": {
+    "required": false
+  },
+  "capabilities": {
+    "categories": "available",
+    "danmaku": "unavailable",
+    "liveState": "available",
+    "playback": "available",
+    "roomDetail": "available",
+    "rooms": "available",
+    "search": "available",
+    "shareResolve": "available"
+  },
+  "changelog": [
+    "1.3.1：网页端 HLS 线加回蓝光 30M（源画质 2K，2560x1440 真 60fps）：实测带 &ratio=0 会 404，必须整个省略 ratio 参数；其余档位照常",
+    "1.3.0：播放改用订阅（CatPaw）验证的取流方式：mp.huya.com profileRoom + 匿名登录拿真 UID + fm/md5 重算签名（匿名登录失败时用随机 uid 兜底）；HLS 优先（TX/HS 两路），FLV 三路作备选；最高档蓝光 8M 沙盒实测 1080p 真 60fps；另保留网页端 TX HLS 线路（含蓝光 20M，实测 1080p 真 60fps）；AL 的 HLS 沙盒实测 403 故不列出",
+    "1.2.0：播放改为 HLS 优先（TX 线，iOS 原生支持），FLV 三路保留作备选",
+    "1.1.0：播放改用网页端（www.huya.com）hyPlayerConfig 的 gameStreamInfoList，anticoide 直接用页面下发的 sFlvAntiCode（ctype=huya_live）；修复移动端流 60/30 帧率不一致导致的撕裂卡顿，网页端流为干净的 30/30",
+    "1.0.0：初始版本：分类、房间列表、搜索、播放；播放解析 m.huya.com 房间页的 HNF_GLOBAL_INIT，用移动端 anticode 算法（随机 uid）重算签名；弹幕暂不支持"
+  ],
+  "displayName": "虎牙直播",
+  "entry": "index.js",
+  "hostBehavior": {
+    "externalRoomURLTemplate": "https://www.huya.com/{roomId}",
+    "favoriteIdentityKey": "roomId",
+    "liveStateFailureFallback": "unknow",
+    "playableLiveStates": [
+      "live"
+    ],
+    "preserveFavoriteRoomInfoOnRefresh": true,
+    "supportsLiveEndPolling": true,
+    "themeColor": "#FF8C00"
+  },
+  "liveTypes": [
+    "huya"
+  ],
+  "platformDescription": "虎牙直播平台（自建插件，无需登录；弹幕暂不支持，Tars 协议无法在沙盒 JS 内实现）",
+  "pluginId": "huya",
+  "preloadScripts": [
+    "md5.js"
+  ],
+  "shareResolve": {
+    "hosts": [
+      "www.huya.com",
+      "m.huya.com"
+    ],
+    "keywords": [
+      "虎牙"
+    ]
+  },
+  "version": "1.3.1"
+}
