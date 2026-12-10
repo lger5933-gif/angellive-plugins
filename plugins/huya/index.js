@@ -28,7 +28,8 @@
 //   超清：1280x720，30/30。
 // - 订阅方式 FLV 三路蓝光 8M：1920x1080，真 60fps；超清 FLV 存在 60/30 声明不一致
 //   （r_frame_rate=60/1，avg_frame_rate=30/1），优先用 HLS。
-// - 网页端 HLS TX 蓝光 20M：1920x1080，真 60fps；蓝光 30M（ratio=0）匿名拿不到
+// - 网页端 HLS TX 蓝光 20M：1920x1080，真 60fps；蓝光 30M（源画质 2K）实测可用，
+//   但必须整个省略 ratio 参数（带 &ratio=0 会 404），v1.3.1 已把蓝光 30M 加回网页端 HLS 线。
 //   （playlist 空/403），故不提供 30M 档。
 // - 订阅方式的最高档是蓝光 8M（移动端 profileRoom 只下发 4 档）；蓝光 20M 只在网页端流里有。
 //
@@ -500,7 +501,10 @@
   var webStreamCache = {};
 
   async function fetchWebTxHls(roomId) {
-    // 返回网页端 TX 线的 HLS 档位（只取实测为真 60fps 的蓝光 20M / 蓝光 8M）。
+    // 返回网页端 TX 线的 HLS 档位（实测为真 60fps 的蓝光 30M / 20M / 8M）。
+    // 注意：蓝光 30M（ratio=0，源画质 2K）必须整个省略 ratio 参数，带 &ratio=0 会 404；
+    // 其余档位照常带 &ratio=<iBitRate>。2026-12-10 晚实测：不带 ratio 的蓝光 30M
+    // HLS 分片为 2560x1440、60/60 真 60fps；带 &ratio=0 则播放列表 404。
     if (webStreamCache[roomId]) return webStreamCache[roomId];
     var html = await httpGet("https://www.huya.com/" + roomId, { "user-agent": UA });
     var streamList = extractJsonArray(html, "gameStreamInfoList");
@@ -512,15 +516,14 @@
         if (s.sCdnType !== "TX" || !s.sHlsUrl || !s.sStreamName || !s.sFlvAntiCode) continue;
         var hlsBase = buildHlsBase(s.sHlsUrl);
         var qualities = [];
-        var wanted = { 20000: "蓝光20M", 8000: "蓝光8M" };
+        var wanted = { 0: "蓝光30M", 20000: "蓝光20M", 8000: "蓝光8M" };
         for (var j = 0; j < bitRates.length; j++) {
           var br = bitRates[j];
           var rate = br.iBitRate || 0;
           if (!wanted[rate]) continue;
-          qualities.push(makeQuality(
-            roomId, wanted[rate], rate,
-            hlsBase + s.sStreamName + ".m3u8?" + s.sFlvAntiCode + "&ratio=" + rate,
-            "hls"));
+          var url = hlsBase + s.sStreamName + ".m3u8?" + s.sFlvAntiCode;
+          if (rate !== 0) url += "&ratio=" + rate;
+          qualities.push(makeQuality(roomId, wanted[rate], rate, url, "hls"));
         }
         if (qualities.length) {
           result = { cdn: "HLS-WEB", displayName: "虎牙·HLS·网页端", qualitys: qualities };
