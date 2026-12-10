@@ -11,7 +11,7 @@
 插件结构与 Host API 用法对齐 [MoYuM/angellive-plugins](https://github.com/MoYuM/angellive-plugins)
 的斗鱼插件（`Host.http.request` / `Host.raise` / `globalThis.LiveParsePlugin` /
 `preloadScripts` / `dist/<id>-<version>.zip` + `plugins.json` 索引）。
-虎牙 v1.3.1 与斗鱼 v1.1.0 的取流办法另参考订阅源 CatPaw 包
+虎牙 v1.3.2 与斗鱼 v1.1.0 的取流办法另参考订阅源 CatPaw 包
 （王二小放牛娃，`index.js.md5`，约 6.6MB 编译 JS）里的虎牙/斗鱼直播实现，
 机制已逐行核对，见下「订阅取流机制（CatPaw 包实测）」。
 
@@ -21,7 +21,7 @@
 - `plugins/bilibili/` — B 站插件源码（`manifest.json` + `index.js` + `md5.js` + `pako_inflate.min.js`）
 - `plugins/huya/` — 虎牙插件源码（`manifest.json` + `index.js` + `md5.js`；v1.3.0 起恢复 md5 preload，用于 fm 签名）
 - `plugins/douyu/` — 斗鱼插件源码（`manifest.json` + `index.js` + `cryptojs.js`；v1.1.0 起按订阅办法重写播放）
-- `dist/bilibili-1.0.0.zip`、`dist/huya-1.3.1.zip`、`dist/douyu-1.1.0.zip`、`dist/douyin-1.0.0.zip` — 打包产物，索引里的 zipURL 指向这里
+- `dist/bilibili-1.0.0.zip`、`dist/huya-1.3.2.zip`、`dist/douyu-1.1.0.zip`、`dist/douyin-1.0.0.zip` — 打包产物，索引里的 zipURL 指向这里
 - `scripts/verify-plugins.mjs` — 端到端验证脚本（mock Host，跑真实接口）
 
 ## 功能对照
@@ -55,7 +55,7 @@ zipURL 已是真实地址（ghfast 镜像 + raw 直连各一条）。在 AngelLi
 
 ```bash
 cd plugins/bilibili && zip -q -X ../../dist/bilibili-1.0.0.zip manifest.json index.js md5.js pako_inflate.min.js
-cd ../huya && zip -q -X ../../dist/huya-1.3.1.zip manifest.json index.js md5.js
+cd ../huya && zip -q -X ../../dist/huya-1.3.2.zip manifest.json index.js md5.js
 cd ../douyu && zip -q -X ../../dist/douyu-1.1.0.zip manifest.json index.js cryptojs.js
 cd ../.. && sha256sum dist/*.zip   # 把结果填回 plugins.json 对应插件的 sha256 字段
 ```
@@ -65,7 +65,7 @@ cd ../.. && sha256sum dist/*.zip   # 把结果填回 plugins.json 对应插件�
 | 文件 | sha256 |
 | --- | --- |
 | `dist/bilibili-1.0.0.zip` | `63cd57ce1c06753e913c5dd1765b1c806ef89fae7fe6c05907b879e9455ed800` |
-| `dist/huya-1.3.1.zip` | `586f334bb37a76add534d4c668294afe912aa04d75298df04684eb239af7e7ae` |
+| `dist/huya-1.3.2.zip` | `5fd95d7093c3151a51c3ed842880d8e25d4997e3604161626a489686c0ea8e27` |
 | `dist/douyu-1.1.0.zip` | `17e05a0d8c0dc0993b1ccdd1699919560966405cf7397cc86bf91882d15f479b` |
 | `dist/douyin-1.0.0.zip` | `4a02208a37e4958404827c418d690ff64e5e71acf3e7d989435bc89917977c21` |
 
@@ -131,7 +131,7 @@ HLS 查 m3u8 播放列表是否有效（含 .ts 分片），FLV 查前 3 字节�
 
 ## 验证记录
 
-### 虎牙 v1.3.1 — 沙盒实测通过（2026-12-10）
+### 虎牙 v1.3.2 — 沙盒实测通过（2026-12-10）
 
 测试房间：`10188`（DANK1NG，CS2，直播中）。`node scripts/verify-plugins.mjs huya 10188` 全部通过。
 帧率均为 ffprobe 实测（HLS：curl 下 .ts 分片后本地 ffprobe；FLV：curl 截前 ~3MB 后 ffprobe）：
@@ -156,7 +156,7 @@ HLS 查 m3u8 播放列表是否有效（含 .ts 分片），FLV 查前 3 字节�
 网页端 TX HLS 线路（含蓝光 20M，实测 1080p 真 60fps）；v1.3.1 起网页端 HLS 线加回
 **蓝光 30M（源画质 2K，2560x1440 真 60fps）**，实测不带 ratio 参数可出流，带 &ratio=0
 会 404，故插件对该档整个省略 ratio 参数。
-插件实际出流：6 组共 22 个清晰度（HLS-TX、HLS-HS、HLS-网页端、FLV AL/TX/HS），
+v1.3.2 起只返回一条线路（优先网页端 TX HLS，含蓝光 30M 2K；网页端不可用时兜底订阅 HLS TX），App 里只看到一条线。旧版出流：6 组共 22 个清晰度（HLS-TX、HLS-HS、HLS-网页端、FLV AL/TX/HS），
 其中插件自身 `getPlayback` 输出的 HLS-TX 蓝光 8M 已用随机 uid 兜底路径实测为 1080p 60/60。
 分类（网游 98 个子分区）、房间列表（英雄联盟第 1 页 120 间）、详情/直播状态、搜索、
 分享解析均通过。另：`m.huya.com` 房间页偶发返回不带 `HNF_GLOBAL_INIT` 的风控页，
