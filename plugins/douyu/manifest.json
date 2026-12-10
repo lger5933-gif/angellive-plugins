@@ -1,0 +1,53 @@
+{
+  "pluginId": "douyu",
+  "version": "1.1.0",
+  "apiVersion": 1,
+  "liveTypes": [
+    "douyu"
+  ],
+  "entry": "index.js",
+  "preloadScripts": [
+    "cryptojs.js"
+  ],
+  "displayName": "斗鱼直播",
+  "platformDescription": "斗鱼直播平台（自建插件，无需登录）",
+  "changelog": [
+    "1.1.0：播放改用订阅（CatPaw）验证的取流方式：getEncryption 加密挑战 + md5 链签名 + getH5PlayV1；去掉 eval 远端签名脚本的做法；按服务端实际下发的 rate 认领档位不变",
+    "1.0.2：修复清晰度选择不生效——请求参数 iar/ive 触发服务端自适应降码率，导致所有档位都拿到同一路 900k 流；同时按服务端实际下发的 rate 认领档位，不再谎报",
+    "1.0.1：修复“推荐”分类无子分类导致房间列表请求不到数据的问题",
+    "1.0.0：初始版本：分类、房间列表、搜索、播放、弹幕"
+  ],
+  "auth": {
+    "required": false
+  },
+  "hostBehavior": {
+    "favoriteIdentityKey": "roomId",
+    "preserveFavoriteRoomInfoOnRefresh": true,
+    "liveStateFailureFallback": "unknow",
+    "supportsLiveEndPolling": true,
+    "playableLiveStates": [
+      "live"
+    ],
+    "externalRoomURLTemplate": "https://www.douyu.com/{roomId}",
+    "themeColor": "#FF6634"
+  },
+  "shareResolve": {
+    "hosts": [
+      "v.douyu.com",
+      "www.douyu.com"
+    ],
+    "keywords": [
+      "斗鱼"
+    ]
+  },
+  "capabilities": {
+    "categories": "available",
+    "rooms": "available",
+    "playback": "available",
+    "search": "available",
+    "roomDetail": "available",
+    "liveState": "available",
+    "shareResolve": "available",
+    "danmaku": "available"
+  }
+}
