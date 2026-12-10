@@ -1,4 +1,4 @@
-// AngelLive 虎牙直播插件 v1.3.2
+// AngelLive 虎牙直播插件 v1.3.3
 // 参考: 订阅源 CatPaw 包（王二小放牛娃，index.js.md5）里的虎牙直播实现
 // （逐行核对过源码，见 README 的机制说明），结合 MoYuM/angellive-plugins 的插件结构。
 //
@@ -534,6 +534,24 @@
     return result;
   }
 
+  // 校验一条 HLS 播放列表是否真的能拉到（HTTP 200 且是 m3u8）。
+  // 虎牙 CDN 会间歇性对播放列表返回 403（App 里表现为“没有权限观看”），
+  // 所以返回线路前先验一次；验不过就换另一条线。同一 URL 最多验两次。
+  async function playlistOk(url) {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        var resp = await Host.http.request({
+          url: url, method: "GET",
+          headers: { "user-agent": UA, "referer": "https://www.huya.com/" },
+          timeout: 10
+        });
+        if (resp.status === 200 && String(resp.bodyText || "").indexOf("#EXTM3U") === 0) return true;
+      } catch (e) { /* 重试一次 */ }
+      if (attempt === 0) await new Promise(function (r) { setTimeout(r, 800); });
+    }
+    return false;
+  }
+
   async function getPlayback(payload) {
     // 只返回一条线路：画质最好的那条。优先网页端 TX HLS（含蓝光 30M 2K 源画质）；
     // 网页端不可用时兜底订阅方式 HLS TX（最高蓝光 8M 1080p）。永远只返回一组，
@@ -550,13 +568,18 @@
       Host.raise("UPSTREAM", "虎牙直播线路为空");
     }
 
-    // 首选：网页端 TX HLS（蓝光 30M 2K / 20M / 8M）。
+    // 首选：网页端 TX HLS（蓝光 30M 2K / 20M / 8M）。先验播放列表能拉到再返回，
+    // 否则 App 点开会弹“没有权限观看”。
+    var webGroup = null;
     try {
-      var webGroup = await fetchWebTxHls(rid);
-      if (webGroup && webGroup.qualitys && webGroup.qualitys.length) {
+      webGroup = await fetchWebTxHls(rid);
+    } catch (e) { /* 网页端不可用，走订阅兜底 */ }
+    if (webGroup && webGroup.qualitys && webGroup.qualitys.length) {
+      if (await playlistOk(webGroup.qualitys[0].url)) {
         return [webGroup];
       }
-    } catch (e) { /* 网页端不可用，走订阅兜底 */ }
+      // 网页端验不过（间歇 403），继续走订阅兜底。
+    }
 
     // 兜底：订阅方式 HLS TX（最高蓝光 8M）。
     var uid = await fetchAnonymousUid();
@@ -581,12 +604,20 @@
           buildSignedUrl(hlsBase, "m3u8", String(entry.sStreamName), String(entry.sHlsAntiCode), uid, rates[q].bitRate),
           "hls"));
       }
-      return [{
+      var subGroup = {
         cdn: "HLS-TX",
         displayName: "虎牙·HLS",
         qualitys: hlsQualities
-      }];
+      };
+      if (await playlistOk(subGroup.qualitys[0].url)) {
+        return [subGroup];
+      }
+      // 订阅线也验不过：两条线都间歇 403，仍把画质最好的网页端线返回，
+      // 让 App 自己重试，比直接报错多一次机会。
+      if (webGroup) return [webGroup];
+      return [subGroup];
     }
+    if (webGroup) return [webGroup];
     Host.raise("UPSTREAM", "虎牙直播线路为空");
   }
 
