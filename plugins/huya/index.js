@@ -1,4 +1,4 @@
-// AngelLive 虎牙直播插件 v1.1.0
+// AngelLive 虎牙直播插件 v1.2.0
 // 参考: dart_simple_live 的 HuyaSite 思路，结合 MoYuM/angellive-plugins 的斗鱼插件结构。
 //
 // 接口策略（2026-12-10 沙盒实测，见仓库 README 的验证记录）：
@@ -8,12 +8,10 @@
 // - 搜索: search.cdn.huya.com/?m=Search&do=getSearchContent&v=4（直播间在 response["3"]）
 // - 房间详情/直播状态: m.huya.com/<roomId> 页面，解析 window.HNF_GLOBAL_INIT
 //   （tLiveInfo / tProfileInfo / tLiveStreamInfo），eLiveStatus==2 为直播中
-// - 播放（v1.1.0 改）：改用 www.huya.com/<roomId> 网页端 hyPlayerConfig 里的
-//   gameStreamInfoList + vMultiStreamInfo，anticoide 直接用页面下发的
-//   sFlvAntiCode（ctype=huya_live，无需重算；页面每次现取，签名是新鲜的）。
-//   关键修正：移动端（m.huya.com，ctype=tars_mobile）返回的 FLV 流声明
-//   60fps、实际只有 30fps，App 按 60fps 渲染会撕裂卡顿；网页端
-//   （ctype=huya_live）返回的流是干净的 30/30，实测顺播。见 README。
+// - 播放（v1.2.0 改）：HLS 优先。iOS 原生支持 HLS，FLV 在 App 内会卡顿/
+//   无限重复（原装插件也一样，是 App 的 FLV 播放器问题，与取流方式无关）。
+//   实测只有 TX 线的 HLS 可用（AL 403、HS 404），用同一套网页端 anticode
+//   （huya_live），ratio 参数照样选清晰度。FLV 三路保留作备选。
 // - 弹幕: 虎牙弹幕走 Tars 二进制协议（wss + TUP），沙盒 JS 内无法
 //   以合理成本实现，manifest 里 danmaku 标 unavailable，相关函数为占位。
 
@@ -301,6 +299,7 @@
       if (!s.sFlvUrl || !s.sStreamName || !s.sFlvAntiCode) continue;
       lines.push({
         line: String(s.sFlvUrl),
+        hlsLine: String(s.sHlsUrl || ""),
         cdnType: String(s.sCdnType || ""),
         flvAntiCode: String(s.sFlvAntiCode),
         streamName: String(s.sStreamName)
@@ -340,6 +339,42 @@
     var roomId = String(payload.roomId || "");
     var info = await fetchWebStreamInfo(roomId);
     var cdns = [];
+    // HLS 优先（v1.2.0）：iOS 原生支持 HLS，FLV 在 App 内会卡顿/无限重复
+    // （原装插件也一样，是 App 的 FLV 播放器问题）。实测只有 TX 线的 HLS
+    // 可用（AL 403、HS 404），用同一套网页端 anticode（huya_live），
+    // ratio 参数照样选清晰度（分片名带 _<bitRate> 后缀）。
+    var hlsLine = null;
+    for (var h = 0; h < info.lines.length; h++) {
+      if (info.lines[h].cdnType === "TX" && info.lines[h].hlsLine) {
+        hlsLine = info.lines[h];
+        break;
+      }
+    }
+    if (hlsLine) {
+      var hlsBase = hlsLine.hlsLine + "/" + hlsLine.streamName + ".m3u8?" + hlsLine.flvAntiCode;
+      var hlsQualities = [];
+      for (var hq = 0; hq < info.bitRates.length; hq++) {
+        var hbr = info.bitRates[hq];
+        var hurl = hlsBase;
+        if (hbr.bitRate > 0) hurl += "&ratio=" + hbr.bitRate;
+        hlsQualities.push({
+          roomId: roomId,
+          title: hbr.name,
+          qn: hbr.bitRate,
+          url: hurl,
+          liveCodeType: "hls",
+          liveType: "huya",
+          userAgent: HYSDK_UA,
+          headers: { referer: "https://www.huya.com/" + roomId },
+          playbackHints: { streamFormat: "hls", latencyMode: "standard", isLive: true }
+        });
+      }
+      cdns.push({
+        cdn: "HLS",
+        displayName: "虎牙·HLS",
+        qualitys: hlsQualities
+      });
+    }
     for (var l = 0; l < info.lines.length; l++) {
       var line = info.lines[l];
       // anticode 直接用页面下发的（ctype=huya_live），不再重算。
