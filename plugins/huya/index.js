@@ -1,4 +1,4 @@
-// AngelLive 虎牙直播插件 v1.3.0
+// AngelLive 虎牙直播插件 v1.3.2
 // 参考: 订阅源 CatPaw 包（王二小放牛娃，index.js.md5）里的虎牙直播实现
 // （逐行核对过源码，见 README 的机制说明），结合 MoYuM/angellive-plugins 的插件结构。
 //
@@ -18,10 +18,9 @@
 //    最终 URL：{cdnBase}{streamName}.{flv|m3u8}?wsSecret=..&wsTime=..&u=..&seqid=..
 //    [&txyp|fs|sphdcdn|sphdDC|sphd|exsphd 原样带上]&ratio=<iBitRate>
 //    其中 FLV 的 cdnBase 要做 /huyalive→/src 替换与 AL/TX/HS 域名归一化（见 buildFlvBase）。
-// 4. HLS 优先（iOS 原生支持），FLV 作备选。HLS 只列 TX/HS 两路——AL 的 HLS
-//    沙盒实测两次均为 403（预签名与重算签名皆然），故不列出；FLV 三路均可用。
-//    另保留一组网页端 TX HLS（v1.2.0 方式：www.huya.com 页面 gameStreamInfoList，
-//    页面下发的 sFlvAntiCode 直接用），含蓝光 20M 档。
+// 4. 只返回一条线路（v1.3.2 起）：优先网页端 TX HLS（蓝光 30M 2K / 20M / 8M），
+//    网页端不可用时兜底订阅 HLS TX（最高蓝光 8M）。App 里只看到一条线。
+//    （旧版曾列 6 组：HLS TX/HS、HLS 网页端、FLV AL/TX/HS，用户嫌线路太杂，已砍掉。）
 //
 // 实测（2026-12-10 沙盒，房间 10188 DANK1NG / CS2，ffprobe 实测，见 README）：
 // - 订阅方式 HLS TX 蓝光 8M：1920x1080，r_frame_rate=avg_frame_rate=60/1，真 60fps；
@@ -536,6 +535,9 @@
   }
 
   async function getPlayback(payload) {
+    // 只返回一条线路：画质最好的那条。优先网页端 TX HLS（含蓝光 30M 2K 源画质）；
+    // 网页端不可用时兜底订阅方式 HLS TX（最高蓝光 8M 1080p）。永远只返回一组，
+    // 用户在 App 里只看到一条线、直接选清晰度，不用再挑线路。
     var roomId = String(payload.roomId || "");
     var profile = await fetchProfileRoom(roomId);
     var rid = profile.roomId;
@@ -548,9 +550,17 @@
       Host.raise("UPSTREAM", "虎牙直播线路为空");
     }
 
+    // 首选：网页端 TX HLS（蓝光 30M 2K / 20M / 8M）。
+    try {
+      var webGroup = await fetchWebTxHls(rid);
+      if (webGroup && webGroup.qualitys && webGroup.qualitys.length) {
+        return [webGroup];
+      }
+    } catch (e) { /* 网页端不可用，走订阅兜底 */ }
+
+    // 兜底：订阅方式 HLS TX（最高蓝光 8M）。
     var uid = await fetchAnonymousUid();
     if (!uid) uid = randomUid();
-
     var rates = [];
     for (var r = 0; r < rateArray.length; r++) {
       var name = String(rateArray[r].sDisplayName || "");
@@ -560,55 +570,24 @@
     if (!rates.length) {
       rates = [{ name: "原画", bitRate: 0 }, { name: "超清", bitRate: 2000 }, { name: "流畅", bitRate: 500 }];
     }
-
-    var groups = [];
-    // HLS 优先：TX、HS 两路（AL 的 HLS 沙盒实测 403，不列出）。
-    var hlsOrder = ["TX", "HS"];
-    for (var h = 0; h < hlsOrder.length; h++) {
-      var want = hlsOrder[h];
-      for (var b = 0; b < baseList.length; b++) {
-        var entry = baseList[b];
-        if (entry.sCdnType !== want || !entry.sHlsUrl || !entry.sStreamName || !entry.sHlsAntiCode) continue;
-        var hlsBase = buildHlsBase(entry.sHlsUrl);
-        var hlsQualities = [];
-        for (var q = 0; q < rates.length; q++) {
-          hlsQualities.push(makeQuality(
-            rid, rates[q].name, rates[q].bitRate,
-            buildSignedUrl(hlsBase, "m3u8", String(entry.sStreamName), String(entry.sHlsAntiCode), uid, rates[q].bitRate),
-            "hls"));
-        }
-        groups.push({
-          cdn: "HLS-" + want,
-          displayName: "虎牙·HLS·" + cdnDisplayName(want),
-          qualitys: hlsQualities
-        });
+    for (var b = 0; b < baseList.length; b++) {
+      var entry = baseList[b];
+      if (entry.sCdnType !== "TX" || !entry.sHlsUrl || !entry.sStreamName || !entry.sHlsAntiCode) continue;
+      var hlsBase = buildHlsBase(entry.sHlsUrl);
+      var hlsQualities = [];
+      for (var q = 0; q < rates.length; q++) {
+        hlsQualities.push(makeQuality(
+          rid, rates[q].name, rates[q].bitRate,
+          buildSignedUrl(hlsBase, "m3u8", String(entry.sStreamName), String(entry.sHlsAntiCode), uid, rates[q].bitRate),
+          "hls"));
       }
+      return [{
+        cdn: "HLS-TX",
+        displayName: "虎牙·HLS",
+        qualitys: hlsQualities
+      }];
     }
-    // 网页端 TX HLS（含蓝光 20M）：失败时跳过，不阻塞主线路。
-    try {
-      var webGroup = await fetchWebTxHls(rid);
-      if (webGroup) groups.push(webGroup);
-    } catch (e) { /* 网页端线路不可用时只用订阅线路 */ }
-    // FLV 备选：三路全列。
-    for (var l = 0; l < baseList.length; l++) {
-      var line = baseList[l];
-      if (!line.sFlvUrl || !line.sStreamName || !line.sFlvAntiCode) continue;
-      var flvBase = buildFlvBase(line.sCdnType, line.sFlvUrl);
-      var suffix = String(line.sFlvUrlSuffix || "flv");
-      var flvQualities = [];
-      for (var q2 = 0; q2 < rates.length; q2++) {
-        flvQualities.push(makeQuality(
-          rid, rates[q2].name, rates[q2].bitRate,
-          buildSignedUrl(flvBase, suffix, String(line.sStreamName), String(line.sFlvAntiCode), uid, rates[q2].bitRate),
-          "flv"));
-      }
-      groups.push({
-        cdn: line.sCdnType || ("line" + l),
-        displayName: "虎牙·" + cdnDisplayName(line.sCdnType),
-        qualitys: flvQualities
-      });
-    }
-    return groups;
+    Host.raise("UPSTREAM", "虎牙直播线路为空");
   }
 
   // ───────────────────────── 分享码解析 ─────────────────────────
