@@ -34,11 +34,10 @@
       "platformDescription": "虎牙直播平台（自建插件，无需登录；弹幕暂不支持，Tars 协议无法在沙盒 JS 内实现）",
       "platformName": "虎牙直播",
       "pluginId": "huya",
-      "sha256": "bd521b31c1032a7fc0b83c5356ae3b6625b67956fd2db18995a9bae96a280bda",
-      "version": "1.3.0",
+      "sha256": "586f334bb37a76add534d4c668294afe912aa04d75298df04684eb239af7e7ae",
+      "version": "1.3.1",
       "zipURLs": [
-        "https://ghfast.top/https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/huya-1.3.0.zip",
-        "https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/huya-1.3.0.zip"
+        "https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/huya-1.3.1.zip"
       ]
     },
     {
