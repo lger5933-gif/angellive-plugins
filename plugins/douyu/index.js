@@ -1,8 +1,19 @@
-// AngelLive 斗鱼直播插件 v1.1.0
+// AngelLive 斗鱼直播插件 v1.2.0
 // 播放取流参考订阅源 CatPaw 包（王二小放牛娃，index.js.md5）里的斗鱼实现
 // （逐行核对过源码，见 README 的机制说明）；分类/列表/搜索/详情/弹幕结构
 // 沿用 MoYuM/angellive-plugins 的斗鱼插件（Host.http.request / Host.raise /
 // globalThis.LiveParsePlugin / preloadScripts / dist/<id>-<version>.zip + plugins.json 索引）。
+//
+// 登录（v1.2.0）：斗鱼原画（1080P60 / 原画2K90）只对登录账号开放，匿名请求会被
+// 服务器静默降级到蓝光4M（2026-12-10 实测：三个直播间要原画都只给 4000kbps）。
+// 本插件用 AngelLive 的凭证机制解锁原画：
+// - 宿主（App）在设置里提供斗鱼登录入口（按插件 ID 打开斗鱼登录页），登录后
+//   Cookie 存在宿主钥匙串 vault 里，插件侧永远看不到 Cookie 明文。
+// - 取流请求（getH5PlayV1）带 authMode:"platform_cookie"，宿主在有登录态时把
+//   Cookie 注入请求头；未登录时不注入，走匿名（最高蓝光4M），不报错。
+// - setCredential / clearCredential / validateCredential 由宿主调用，照抖音
+//   插件（MoYuM 1.0.0）的同名接口实现。validateCredential 用一次真实取流探测：
+//   取推荐列表第一个直播间要原画，实际 rate 回 0 即登录有效，回 4 即未生效。
 
 (function () {
   var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
@@ -23,12 +34,16 @@
     }
   }
 
-  async function httpPostForm(url, formBody, extraHeaders) {
+  // authMode 由调用方传入（如 "platform_cookie"）：宿主在有登录态时把对应
+  // 平台的 Cookie 注入请求头；未登录时不注入，请求照常走匿名。插件侧不持有 Cookie。
+  async function httpPostForm(url, formBody, extraHeaders, authMode) {
     var headers = Object.assign({
       "user-agent": UA,
       "content-type": "application/x-www-form-urlencoded"
     }, extraHeaders || {});
-    var resp = await Host.http.request({ url: url, method: "POST", headers: headers, body: formBody, timeout: 15 });
+    var req = { url: url, method: "POST", headers: headers, body: formBody, timeout: 15 };
+    if (authMode) req.authMode = authMode;
+    var resp = await Host.http.request(req);
     if (resp.status < 200 || resp.status >= 300) {
       Host.raise("NETWORK", "HTTP " + resp.status + ": " + url);
     }
@@ -264,7 +279,8 @@
     return httpPostForm(
       "https://www.douyu.com/lapi/live/getH5PlayV1/" + roomId,
       body,
-      { referer: "https://www.douyu.com/" + roomId }
+      { referer: "https://www.douyu.com/" + roomId },
+      "platform_cookie"
     );
   }
 
@@ -348,6 +364,50 @@
       displayName: "斗鱼",
       qualitys: qualities
     }];
+  }
+
+  // ───────────────────────── 凭证（登录解锁原画） ─────────────────────────
+
+  // Cookie 本身由宿主保存并在 authMode=platform_cookie 的请求里注入，插件侧无需持有。
+  // 宿主在用户登录/登出时调用这两个接口；插件只返回状态，不读写 Cookie。
+  function setCredential(payload) {
+    var cookie = String((payload && (payload.credential || payload.cookie)) || "").trim();
+    return { ok: true, status: { state: cookie ? "unknown" : "missing" } };
+  }
+
+  function clearCredential() {
+    return { ok: true };
+  }
+
+  // 用一次真实取流探测登录态：取推荐列表第一个直播间，要原画（rate=0），
+  // 实际 rate 回 0 即登录有效、原画已解锁；回 4（蓝光4M）即登录未生效或已失效。
+  async function validateCredential(payload) {
+    var cookie = String((payload && (payload.credential || payload.cookie)) || "").trim();
+    if (!/(^|;\s*)acf_uid=/.test(cookie) && !/(^|;\s*)acf_auth=/.test(cookie)) {
+      return { state: "invalid", message: "Cookie 缺少斗鱼登录字段（acf_uid / acf_auth）" };
+    }
+    try {
+      var rooms = await getRooms({ categoryId: RECOMMEND_ID, page: 1 });
+      var live = null;
+      for (var i = 0; i < rooms.length; i++) {
+        if (rooms[i] && rooms[i].roomId) { live = rooms[i]; break; }
+      }
+      if (!live) {
+        return { state: "unknown", message: "暂无直播间可用于验证登录态" };
+      }
+      var enc = await fetchEncryption();
+      var auth = buildAuth(String(live.roomId), enc);
+      var resp = await requestPlayV1(String(live.roomId), auth, "", 0);
+      if (resp.error !== 0 || !resp.data) {
+        return { state: "unknown", message: "斗鱼返回 error=" + resp.error };
+      }
+      if (resp.data.rate === 0) {
+        return { state: "valid", message: "原画已解锁" };
+      }
+      return { state: "expired", message: "登录未生效：原画被降级到 rate=" + resp.data.rate + "，请重新登录" };
+    } catch (e) {
+      return { state: "unknown", message: String(e && e.message ? e.message : e) };
+    }
   }
 
   // ───────────────────────── 分享码解析 ─────────────────────────
@@ -563,6 +623,9 @@
     getLiveState: getLiveState,
     getPlayback: getPlayback,
     resolveShare: resolveShare,
+    setCredential: setCredential,
+    clearCredential: clearCredential,
+    validateCredential: validateCredential,
     getDanmaku: getDanmaku,
     createDanmakuSession: createDanmakuSession,
     onDanmakuOpen: onDanmakuOpen,
