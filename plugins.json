@@ -1,6 +1,6 @@
 {
   "apiVersion": 1,
-  "generatedAt": "2026-12-10T00:00:00Z",
+  "generatedAt": "2026-12-10T11:37:32Z",
   "plugins": [
     {
       "auth": {
@@ -25,30 +25,35 @@
         "required": false
       },
       "changelog": [
+        "1.3.0：播放改用订阅（CatPaw）验证的取流方式：mp.huya.com profileRoom + 匿名登录拿真 UID + fm/md5 重算签名（匿名登录失败时用随机 uid 兜底）；HLS 优先（TX/HS 两路），FLV 三路作备选；最高档蓝光 8M 沙盒实测 1080p 真 60fps；另保留网页端 TX HLS 线路（含蓝光 20M，实测 1080p 真 60fps）；AL 的 HLS 沙盒实测 403 故不列出",
+        "1.2.0：播放改为 HLS 优先（TX 线，iOS 原生支持），FLV 三路保留作备选",
+        "1.1.0：播放改用网页端（www.huya.com）hyPlayerConfig 的 gameStreamInfoList，anticoide 直接用页面下发的 sFlvAntiCode（ctype=huya_live）；修复移动端流 60/30 帧率不一致导致的撕裂卡顿，网页端流为干净的 30/30",
         "1.0.0：初始版本：分类、房间列表、搜索、播放；播放解析 m.huya.com 房间页的 HNF_GLOBAL_INIT，用移动端 anticode 算法（随机 uid）重算签名；弹幕暂不支持"
       ],
       "platform": "huya",
       "platformDescription": "虎牙直播平台（自建插件，无需登录；弹幕暂不支持，Tars 协议无法在沙盒 JS 内实现）",
       "platformName": "虎牙直播",
       "pluginId": "huya",
-      "sha256": "c606f6ae552b389373f67229cf75bc8fd96e76ed202f128112dacddf8e206148",
-      "version": "1.2.0",
+      "sha256": "bd521b31c1032a7fc0b83c5356ae3b6625b67956fd2db18995a9bae96a280bda",
+      "version": "1.3.0",
       "zipURLs": [
-        "https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/huya-1.2.0.zip"
+        "https://ghfast.top/https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/huya-1.3.0.zip",
+        "https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/huya-1.3.0.zip"
       ]
     },
     {
       "pluginId": "douyu",
-      "version": "1.0.2",
-      "sha256": "59153340cfd7117c5cd9a9248a3be6ff2b09d750778ebeaec3b26c8b7018be3c",
+      "version": "1.1.0",
+      "sha256": "17e05a0d8c0dc0993b1ccdd1699919560966405cf7397cc86bf91882d15f479b",
       "zipURLs": [
-        "https://ghfast.top/https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/douyu-1.0.2.zip",
-        "https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/douyu-1.0.2.zip"
+        "https://ghfast.top/https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/douyu-1.1.0.zip",
+        "https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/douyu-1.1.0.zip"
       ],
       "platform": "douyu",
       "platformName": "斗鱼直播",
       "platformDescription": "斗鱼直播平台（自建插件，无需登录）",
       "changelog": [
+        "1.1.0：播放改用订阅（CatPaw）验证的取流方式：getEncryption 加密挑战 + md5 链签名 + getH5PlayV1；去掉 eval 远端签名脚本的做法；按服务端实际下发的 rate 认领档位不变",
         "1.0.2：修复清晰度选择不生效——请求参数 iar/ive 触发服务端自适应降码率，导致所有档位都拿到同一路 900k 流；同时按服务端实际下发的 rate 认领档位，不再谎报",
         "1.0.1：修复“推荐”分类无子分类导致房间列表请求不到数据的问题",
         "1.0.0：初始版本：分类、房间列表、搜索、播放、弹幕"
