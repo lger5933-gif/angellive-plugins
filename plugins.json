@@ -1,1 +1,80 @@
-{"apiVersion":1,"generatedAt":"2026-12-10T00:00:00Z","plugins":[{"auth":{"required":false},"changelog":["1.0.0：初始版本：分类、房间列表、搜索、播放、弹幕；房间列表走无需签名的老接口 getRoomList，播放走 getRoomPlayInfo（逐档请求 FLV），弹幕走 wss + protover=2（zlib，pako 解压）"],"platform":"bilibili","platformDescription":"哔哩哔哩直播平台（自建插件，无需登录；弹幕协议已实现，需在 App 内实测）","platformName":"哔哩哔哩直播","pluginId":"bilibili","sha256":"63cd57ce1c06753e913c5dd1765b1c806ef89fae7fe6c05907b879e9455ed800","version":"1.0.0","zipURLs":["https://ghfast.top/https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/bilibili-1.0.0.zip","https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/bilibili-1.0.0.zip"]},{"auth":{"required":false},"changelog":["1.0.0：初始版本：分类、房间列表、搜索、播放；播放解析 m.huya.com 房间页的 HNF_GLOBAL_INIT，用移动端 anticode 算法（随机 uid）重算签名；弹幕暂不支持"],"platform":"huya","platformDescription":"虎牙直播平台（自建插件，无需登录；弹幕暂不支持，Tars 协议无法在沙盒 JS 内实现）","platformName":"虎牙直播","pluginId":"huya","sha256":"b595af0f6045ec444afa7b0e87d45cdee0e9011eb1922dd5e54d000b3971c4e9","version":"1.0.0","zipURLs":["https://ghfast.top/https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/huya-1.0.0.zip","https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/huya-1.0.0.zip"]},{"pluginId":"douyu","version":"1.0.2","sha256":"59153340cfd7117c5cd9a9248a3be6ff2b09d750778ebeaec3b26c8b7018be3c","zipURLs":["https://ghfast.top/https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/douyu-1.0.2.zip","https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/douyu-1.0.2.zip"],"platform":"douyu","platformName":"斗鱼直播","platformDescription":"斗鱼直播平台（自建插件，无需登录）","changelog":["1.0.2：修复清晰度选择不生效——请求参数 iar/ive 触发服务端自适应降码率，导致所有档位都拿到同一路 900k 流；同时按服务端实际下发的 rate 认领档位，不再谎报","1.0.1：修复“推荐”分类无子分类导致房间列表请求不到数据的问题","1.0.0：初始版本：分类、房间列表、搜索、播放、弹幕"],"auth":{"required":false}},{"pluginId":"douyin","version":"1.0.0","sha256":"4a02208a37e4958404827c418d690ff64e5e71acf3e7d989435bc89917977c21","zipURLs":["https://ghfast.top/https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/douyin-1.0.0.zip","https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/douyin-1.0.0.zip"],"platform":"douyin","platformName":"抖音直播","platformDescription":"抖音直播平台（自建插件，浏览/播放/弹幕无需登录；搜索需登录）","changelog":["1.0.0：初始版本：分类、房间列表、播放、弹幕、分享链接解析；关键词搜索需登录抖音账号，未登录时可直接输入房间号或粘贴直播间链接"],"auth":{"required":false}}]}
+{
+  "apiVersion": 1,
+  "generatedAt": "2026-12-10T00:00:00Z",
+  "plugins": [
+    {
+      "auth": {
+        "required": false
+      },
+      "changelog": [
+        "1.0.0：初始版本：分类、房间列表、搜索、播放、弹幕；房间列表走无需签名的老接口 getRoomList，播放走 getRoomPlayInfo（逐档请求 FLV），弹幕走 wss + protover=2（zlib，pako 解压）"
+      ],
+      "platform": "bilibili",
+      "platformDescription": "哔哩哔哩直播平台（自建插件，无需登录；弹幕协议已实现，需在 App 内实测）",
+      "platformName": "哔哩哔哩直播",
+      "pluginId": "bilibili",
+      "sha256": "63cd57ce1c06753e913c5dd1765b1c806ef89fae7fe6c05907b879e9455ed800",
+      "version": "1.0.0",
+      "zipURLs": [
+        "https://ghfast.top/https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/bilibili-1.0.0.zip",
+        "https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/bilibili-1.0.0.zip"
+      ]
+    },
+    {
+      "auth": {
+        "required": false
+      },
+      "changelog": [
+        "1.0.0：初始版本：分类、房间列表、搜索、播放；播放解析 m.huya.com 房间页的 HNF_GLOBAL_INIT，用移动端 anticode 算法（随机 uid）重算签名；弹幕暂不支持"
+      ],
+      "platform": "huya",
+      "platformDescription": "虎牙直播平台（自建插件，无需登录；弹幕暂不支持，Tars 协议无法在沙盒 JS 内实现）",
+      "platformName": "虎牙直播",
+      "pluginId": "huya",
+      "sha256": "b595af0f6045ec444afa7b0e87d45cdee0e9011eb1922dd5e54d000b3971c4e9",
+      "version": "1.1.0",
+      "zipURLs": [
+        "https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/huya-1.1.0.zip"
+      ],
+      "zipHash": "36c12ec403cc9571a9dcaa30ee0068d472a13441201155c7e968f5278229fd1f"
+    },
+    {
+      "pluginId": "douyu",
+      "version": "1.0.2",
+      "sha256": "59153340cfd7117c5cd9a9248a3be6ff2b09d750778ebeaec3b26c8b7018be3c",
+      "zipURLs": [
+        "https://ghfast.top/https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/douyu-1.0.2.zip",
+        "https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/douyu-1.0.2.zip"
+      ],
+      "platform": "douyu",
+      "platformName": "斗鱼直播",
+      "platformDescription": "斗鱼直播平台（自建插件，无需登录）",
+      "changelog": [
+        "1.0.2：修复清晰度选择不生效——请求参数 iar/ive 触发服务端自适应降码率，导致所有档位都拿到同一路 900k 流；同时按服务端实际下发的 rate 认领档位，不再谎报",
+        "1.0.1：修复“推荐”分类无子分类导致房间列表请求不到数据的问题",
+        "1.0.0：初始版本：分类、房间列表、搜索、播放、弹幕"
+      ],
+      "auth": {
+        "required": false
+      }
+    },
+    {
+      "pluginId": "douyin",
+      "version": "1.0.0",
+      "sha256": "4a02208a37e4958404827c418d690ff64e5e71acf3e7d989435bc89917977c21",
+      "zipURLs": [
+        "https://ghfast.top/https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/douyin-1.0.0.zip",
+        "https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/douyin-1.0.0.zip"
+      ],
+      "platform": "douyin",
+      "platformName": "抖音直播",
+      "platformDescription": "抖音直播平台（自建插件，浏览/播放/弹幕无需登录；搜索需登录）",
+      "changelog": [
+        "1.0.0：初始版本：分类、房间列表、播放、弹幕、分享链接解析；关键词搜索需登录抖音账号，未登录时可直接输入房间号或粘贴直播间链接"
+      ],
+      "auth": {
+        "required": false
+      }
+    }
+  ]
+}
