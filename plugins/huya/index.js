@@ -1,23 +1,51 @@
-// AngelLive 虎牙直播插件 v1.2.0
-// 参考: dart_simple_live 的 HuyaSite 思路，结合 MoYuM/angellive-plugins 的斗鱼插件结构。
+// AngelLive 虎牙直播插件 v1.3.0
+// 参考: 订阅源 CatPaw 包（王二小放牛娃，index.js.md5）里的虎牙直播实现
+// （逐行核对过源码，见 README 的机制说明），结合 MoYuM/angellive-plugins 的插件结构。
 //
-// 接口策略（2026-12-10 沙盒实测，见仓库 README 的验证记录）：
+// 取流（v1.3.0，订阅验证的办法）：
+// 1. 房间信息：GET https://mp.huya.com/cache.php?m=Live&do=profileRoom&roomid=<房间号>
+//    （iPhone UA），返回 data.stream.baseSteamInfoList（三路 CDN：AL/TX/HS，
+//    每路 sFlvUrl / sHlsUrl / sFlvAntiCode / sHlsAntiCode / sStreamName / sFlvUrlSuffix）
+//    + data.stream.flv.rateArray（清晰度档位：sDisplayName / iBitRate）
+//    + data.liveData（realLiveStatus 为 ON/1 才是在播）。
+// 2. 匿名登录拿真 UID：POST https://udblgn.huya.com/web/anonymousLogin，
+//    JSON {appId:5002, byPass:3, context:"", version:"2.4", data:{}}，回 data.uid。
+//    登录失败时用随机数字 uid 兜底——CDN 只校验 wsSecret 与 u/seqid 是否对应，
+//    不校验 uid 是否真实（沙盒实测：任意数字 uid + 按 fm 模板重算的 wsSecret 均可通过）。
+// 3. 签名（fm/md5）：anticoide 里的 fm 是 base64 模板（每房间会变，以接口下发的为准，
+//    如 "DWq8BcJ3h6DJt6TY_$0_$1_$2_$3"），$0=uid，$1=streamName，
+//    $2=seqid（Date.now()*10），$3=wsTime；wsSecret = md5(替换后的模板)。
+//    最终 URL：{cdnBase}{streamName}.{flv|m3u8}?wsSecret=..&wsTime=..&u=..&seqid=..
+//    [&txyp|fs|sphdcdn|sphdDC|sphd|exsphd 原样带上]&ratio=<iBitRate>
+//    其中 FLV 的 cdnBase 要做 /huyalive→/src 替换与 AL/TX/HS 域名归一化（见 buildFlvBase）。
+// 4. HLS 优先（iOS 原生支持），FLV 作备选。HLS 只列 TX/HS 两路——AL 的 HLS
+//    沙盒实测两次均为 403（预签名与重算签名皆然），故不列出；FLV 三路均可用。
+//    另保留一组网页端 TX HLS（v1.2.0 方式：www.huya.com 页面 gameStreamInfoList，
+//    页面下发的 sFlvAntiCode 直接用），含蓝光 20M 档。
+//
+// 实测（2026-12-10 沙盒，房间 10188 DANK1NG / CS2，ffprobe 实测，见 README）：
+// - 订阅方式 HLS TX 蓝光 8M：1920x1080，r_frame_rate=avg_frame_rate=60/1，真 60fps；
+//   超清：1280x720，30/30。
+// - 订阅方式 FLV 三路蓝光 8M：1920x1080，真 60fps；超清 FLV 存在 60/30 声明不一致
+//   （r_frame_rate=60/1，avg_frame_rate=30/1），优先用 HLS。
+// - 网页端 HLS TX 蓝光 20M：1920x1080，真 60fps；蓝光 30M（ratio=0）匿名拿不到
+//   （playlist 空/403），故不提供 30M 档。
+// - 订阅方式的最高档是蓝光 8M（移动端 profileRoom 只下发 4 档）；蓝光 20M 只在网页端流里有。
+//
+// 其他接口（v1.2.0 起未变，见 README 验证记录）：
 // - 分类: live.cdn.huya.com/liveconfig/game/bussLive?bussType=<1网游/2单机/3手游/8娱乐>
 // - 房间列表/推荐: www.huya.com/cache.php?m=LiveList&do=getLiveListByPage
 //   （推荐不传 gameId；分类传 gameId=<gid>）
 // - 搜索: search.cdn.huya.com/?m=Search&do=getSearchContent&v=4（直播间在 response["3"]）
 // - 房间详情/直播状态: m.huya.com/<roomId> 页面，解析 window.HNF_GLOBAL_INIT
 //   （tLiveInfo / tProfileInfo / tLiveStreamInfo），eLiveStatus==2 为直播中
-// - 播放（v1.2.0 改）：HLS 优先。iOS 原生支持 HLS，FLV 在 App 内会卡顿/
-//   无限重复（原装插件也一样，是 App 的 FLV 播放器问题，与取流方式无关）。
-//   实测只有 TX 线的 HLS 可用（AL 403、HS 404），用同一套网页端 anticode
-//   （huya_live），ratio 参数照样选清晰度。FLV 三路保留作备选。
 // - 弹幕: 虎牙弹幕走 Tars 二进制协议（wss + TUP），沙盒 JS 内无法
 //   以合理成本实现，manifest 里 danmaku 标 unavailable，相关函数为占位。
 
 (function () {
   var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
   var MOBILE_UA = "Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.91 Mobile Safari/537.36";
+  var IPHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.3 Mobile/15E148 Safari/604.1";
   var HYSDK_UA = "HYSDK(Windows, 30000002)_APP(pc_exe&7060000&official)_SDK(trans&2.32.3.5646)";
   var RECOMMEND_ID = "0";
 
@@ -45,6 +73,25 @@
     var text = await httpGet(url, extraHeaders);
     try {
       return JSON.parse(text);
+    } catch (e) {
+      Host.raise("PARSE", "响应不是合法 JSON: " + url);
+    }
+  }
+
+  async function httpPostJSON(url, bodyObj, extraHeaders) {
+    var headers = Object.assign({
+      "user-agent": UA,
+      "content-type": "application/json"
+    }, extraHeaders || {});
+    var resp = await Host.http.request({
+      url: url, method: "POST", headers: headers,
+      body: JSON.stringify(bodyObj), timeout: 15
+    });
+    if (resp.status < 200 || resp.status >= 300) {
+      Host.raise("NETWORK", "HTTP " + resp.status + ": " + url);
+    }
+    try {
+      return JSON.parse(resp.bodyText);
     } catch (e) {
       Host.raise("PARSE", "响应不是合法 JSON: " + url);
     }
@@ -224,10 +271,20 @@
 
   async function fetchRoomInfo(roomId) {
     if (roomInfoCache[roomId]) return roomInfoCache[roomId];
-    var html = await httpGet("https://m.huya.com/" + roomId, { "user-agent": MOBILE_UA });
-    var info = parseRoomPage(html, roomId);
-    roomInfoCache[roomId] = info;
-    return info;
+    var lastErr = null;
+    // m.huya.com 偶发返回不带 HNF_GLOBAL_INIT 的风控页（200 状态），失败时等 2 秒重取一次。
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        var html = await httpGet("https://m.huya.com/" + roomId, { "user-agent": MOBILE_UA });
+        var info = parseRoomPage(html, roomId);
+        roomInfoCache[roomId] = info;
+        return info;
+      } catch (e) {
+        lastErr = e;
+        if (attempt === 0) await sleep(2000);
+      }
+    }
+    throw lastErr;
   }
 
   async function getRoomDetail(payload) {
@@ -250,13 +307,165 @@
     return { liveState: info.live ? "live" : "close" };
   }
 
-  // ───────────────────────── 播放地址（网页端，v1.1.0） ─────────────────────────
-  // 改用 www.huya.com/<roomId> 网页端 hyPlayerConfig 里的 gameStreamInfoList
-  // + vMultiStreamInfo。anticoide 直接用页面下发的 sFlvAntiCode
-  // （ctype=huya_live），不重算——页面每次现取，签名是新鲜的，直接可用。
-  // 实测：网页端流 r_frame_rate=avg_frame_rate=30/1，干净顺播；
-  // 移动端（tars_mobile）流是 60/30 不一致，会撕裂卡顿。见 README。
+  // ───────────────────────── 播放地址（v1.3.0：订阅 CatPaw 方式） ─────────────────────────
 
+  var profileCache = {};
+  var anonymousUidCache = null;
+
+  // base64 解码（fm 模板用；不依赖宿主是否提供 atob）。
+  var B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  function b64decode(str) {
+    var clean = String(str || "").replace(/[^A-Za-z0-9+/=]/g, "");
+    var out = "";
+    var buf = 0, bits = 0;
+    for (var i = 0; i < clean.length; i++) {
+      var c = clean.charAt(i);
+      if (c === "=") break;
+      var v = B64_ALPHABET.indexOf(c);
+      if (v < 0) continue;
+      buf = (buf << 6) | v;
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        out += String.fromCharCode((buf >> bits) & 0xff);
+      }
+    }
+    return out;
+  }
+
+  function parseAntiCode(antiCode) {
+    var params = {};
+    var parts = String(antiCode || "").split("&");
+    for (var i = 0; i < parts.length; i++) {
+      var kv = parts[i].split("=");
+      if (kv[0]) {
+        try { params[kv[0]] = decodeURIComponent(kv[1] || ""); }
+        catch (e) { params[kv[0]] = kv[1] || ""; }
+      }
+    }
+    return params;
+  }
+
+  // 非数字房间号（如主播名）时按订阅做法走 canonical 链接解析出数字房间号。
+  async function resolveNumericRoomId(roomId) {
+    if (/^\d+$/.test(roomId)) return roomId;
+    var html = await httpGet("https://www.huya.com/" + roomId, { "user-agent": UA });
+    var m = html.match(/<link[^>]*rel=["']canonical["'][^>]*href=["']([^"']+)["']/i) ||
+      html.match(/<link[^>]*href=["']([^"']+)["'][^>]*rel=["']canonical["']/i);
+    if (m) {
+      var segs = m[1].split("/").filter(function (s) { return s; });
+      var last = segs[segs.length - 1] || "";
+      if (/^\d+$/.test(last)) return last;
+    }
+    Host.raise("UPSTREAM", "无法解析房间号: " + roomId);
+    return roomId;
+  }
+
+  async function fetchProfileRoom(roomId) {
+    var rid = await resolveNumericRoomId(roomId);
+    if (profileCache[rid]) return profileCache[rid];
+    var result = await httpGetJSON(
+      "https://mp.huya.com/cache.php?m=Live&do=profileRoom&roomid=" + encodeURIComponent(rid),
+      { "user-agent": IPHONE_UA });
+    var data = result && result.data;
+    if (Number(result && result.status) !== 200 || !data || !data.stream || !data.liveData) {
+      Host.raise("UPSTREAM", "虎牙房间已下播或不存在: " + rid);
+    }
+    if (["ON", "1"].indexOf(String(data.realLiveStatus)) < 0) {
+      Host.raise("UPSTREAM", "虎牙房间已下播: " + rid);
+    }
+    var profile = { roomId: rid, data: data };
+    profileCache[rid] = profile;
+    return profile;
+  }
+
+  // 匿名登录拿真 UID；失败则返回 null（调用方用随机 uid 兜底）。
+  async function fetchAnonymousUid() {
+    if (anonymousUidCache) return anonymousUidCache;
+    try {
+      var result = await httpPostJSON(
+        "https://udblgn.huya.com/web/anonymousLogin",
+        { appId: 5002, byPass: 3, context: "", version: "2.4", data: {} },
+        { referer: "https://www.huya.com/" });
+      var uid = String((result && result.data && result.data.uid) || "");
+      if (/^\d+$/.test(uid)) {
+        anonymousUidCache = uid;
+        return uid;
+      }
+    } catch (e) {
+      // 登录失败不阻塞播放，改用随机 uid 兜底（见文件头说明）。
+    }
+    return null;
+  }
+
+  function randomUid() {
+    // 10 位随机数字 uid（首位不为 0）。
+    return String(1 + Math.floor(Math.random() * 9)) +
+      String(Math.floor(Math.random() * 1000000000)).padStart(9, "0");
+  }
+
+  // FLV 的 cdnBase 归一化（订阅 o0r 的做法）。
+  function buildFlvBase(cdnType, flvUrl) {
+    var base = String(flvUrl || "").replace("/huyalive", "/src");
+    if (cdnType === "AL") base = base.replace(/\/\/al[^.]*\.flv\.huya\.com\//, "//al.flv.huya.com/");
+    if (cdnType === "TX") base = base.replace(/\/\/tx[^.]*\.flv\.huya\.com\//, "//tx.flv.huya.com/");
+    if (cdnType === "HS") base = base.replace(/\/\/hs[^.]*\.flv\.huya\.com\//, "//hs.flv.huya.com/");
+    base = base.replace(/^http:\/\//, "https://").replace(/\/*$/, "/");
+    return base;
+  }
+
+  function buildHlsBase(hlsUrl) {
+    return String(hlsUrl || "").replace(/^http:\/\//, "https://").replace(/\/*$/, "/");
+  }
+
+  // 按 fm 模板重算 wsSecret，拼出最终播放 URL（订阅 o0r 的做法）。
+  function buildSignedUrl(cdnBase, suffix, streamName, antiCode, uid, rate) {
+    var anti = parseAntiCode(antiCode);
+    var wsTime = anti.wsTime || "";
+    var fm = anti.fm || "";
+    if (!wsTime || !fm) {
+      Host.raise("UPSTREAM", "虎牙播放签名参数缺失（wsTime/fm）");
+    }
+    var template = b64decode(fm);
+    var seqid = String(Date.now() * 10);
+    var filled = template.split("$0").join(uid)
+      .split("$1").join(streamName)
+      .split("$2").join(seqid)
+      .split("$3").join(wsTime);
+    var wsSecret = md5(filled);
+    var query = "wsSecret=" + wsSecret + "&wsTime=" + encodeURIComponent(wsTime) +
+      "&u=" + encodeURIComponent(uid) + "&seqid=" + encodeURIComponent(seqid);
+    var passthrough = ["txyp", "fs", "sphdcdn", "sphdDC", "sphd", "exsphd"];
+    for (var i = 0; i < passthrough.length; i++) {
+      var k = passthrough[i];
+      if (anti[k] !== undefined && anti[k] !== "") {
+        query += "&" + k + "=" + encodeURIComponent(anti[k]);
+      }
+    }
+    query += "&ratio=" + encodeURIComponent(String(rate === undefined || rate === null ? "0" : rate));
+    return cdnBase + streamName + "." + suffix + "?" + query;
+  }
+
+  function cdnDisplayName(cdnType) {
+    var names = { AL: "阿里", TX: "腾讯", HS: "火山", QN: "七牛云", HY: "华为云" };
+    return names[cdnType] || cdnType;
+  }
+
+  function makeQuality(roomId, title, bitRate, url, codeType) {
+    return {
+      roomId: roomId,
+      title: title,
+      qn: bitRate,
+      url: url,
+      liveCodeType: codeType,
+      liveType: "huya",
+      userAgent: HYSDK_UA,
+      headers: { referer: "https://www.huya.com/" + roomId },
+      playbackHints: { streamFormat: codeType === "hls" ? "hls" : "flv", latencyMode: "standard", isLive: true }
+    };
+  }
+
+  // ── 网页端 TX HLS（v1.2.0 方式，保留作蓝光 20M 线路） ──
   // 从 HTML 里按 key 提取一个 JSON 数组（括号匹配，容忍字符串内的括号）。
   function extractJsonArray(html, key) {
     var ki = html.indexOf('"' + key + '":');
@@ -288,121 +497,115 @@
     return null;
   }
 
-  function parseWebStreamPage(html, roomId) {
-    var streamList = extractJsonArray(html, "gameStreamInfoList");
-    if (!streamList || streamList.length === 0) {
-      Host.raise("UPSTREAM", "虎牙网页端未找到 gameStreamInfoList（页面结构可能已变）");
-    }
-    var lines = [];
-    for (var i = 0; i < streamList.length; i++) {
-      var s = streamList[i];
-      if (!s.sFlvUrl || !s.sStreamName || !s.sFlvAntiCode) continue;
-      lines.push({
-        line: String(s.sFlvUrl),
-        hlsLine: String(s.sHlsUrl || ""),
-        cdnType: String(s.sCdnType || ""),
-        flvAntiCode: String(s.sFlvAntiCode),
-        streamName: String(s.sStreamName)
-      });
-    }
-    if (lines.length === 0) {
-      Host.raise("UPSTREAM", "虎牙网页端无可用直播流（可能已下播）");
-    }
-    // 清晰度：vMultiStreamInfo 里的 sDisplayName / iBitRate。
-    var bitRates = [];
-    var vm = extractJsonArray(html, "vMultiStreamInfo");
-    if (vm) {
-      for (var j = 0; j < vm.length; j++) {
-        var b = vm[j];
-        var name = String(b.sDisplayName || "");
-        if (!name || name.indexOf("HDR") >= 0) continue;
-        bitRates.push({ name: name, bitRate: b.iBitRate || 0 });
-      }
-    }
-    if (bitRates.length === 0) {
-      bitRates = [{ name: "原画", bitRate: 0 }, { name: "超清", bitRate: 2000 }, { name: "流畅", bitRate: 500 }];
-    }
-    return { roomId: String(roomId), lines: lines, bitRates: bitRates };
-  }
-
   var webStreamCache = {};
 
-  async function fetchWebStreamInfo(roomId) {
+  async function fetchWebTxHls(roomId) {
+    // 返回网页端 TX 线的 HLS 档位（只取实测为真 60fps 的蓝光 20M / 蓝光 8M）。
     if (webStreamCache[roomId]) return webStreamCache[roomId];
     var html = await httpGet("https://www.huya.com/" + roomId, { "user-agent": UA });
-    var info = parseWebStreamPage(html, roomId);
-    webStreamCache[roomId] = info;
-    return info;
+    var streamList = extractJsonArray(html, "gameStreamInfoList");
+    var bitRates = extractJsonArray(html, "vMultiStreamInfo") || [];
+    var result = null;
+    if (streamList) {
+      for (var i = 0; i < streamList.length; i++) {
+        var s = streamList[i];
+        if (s.sCdnType !== "TX" || !s.sHlsUrl || !s.sStreamName || !s.sFlvAntiCode) continue;
+        var hlsBase = buildHlsBase(s.sHlsUrl);
+        var qualities = [];
+        var wanted = { 20000: "蓝光20M", 8000: "蓝光8M" };
+        for (var j = 0; j < bitRates.length; j++) {
+          var br = bitRates[j];
+          var rate = br.iBitRate || 0;
+          if (!wanted[rate]) continue;
+          qualities.push(makeQuality(
+            roomId, wanted[rate], rate,
+            hlsBase + s.sStreamName + ".m3u8?" + s.sFlvAntiCode + "&ratio=" + rate,
+            "hls"));
+        }
+        if (qualities.length) {
+          result = { cdn: "HLS-WEB", displayName: "虎牙·HLS·网页端", qualitys: qualities };
+        }
+        break;
+      }
+    }
+    webStreamCache[roomId] = result;
+    return result;
   }
 
   async function getPlayback(payload) {
     var roomId = String(payload.roomId || "");
-    var info = await fetchWebStreamInfo(roomId);
-    var cdns = [];
-    // HLS 优先（v1.2.0）：iOS 原生支持 HLS，FLV 在 App 内会卡顿/无限重复
-    // （原装插件也一样，是 App 的 FLV 播放器问题）。实测只有 TX 线的 HLS
-    // 可用（AL 403、HS 404），用同一套网页端 anticode（huya_live），
-    // ratio 参数照样选清晰度（分片名带 _<bitRate> 后缀）。
-    var hlsLine = null;
-    for (var h = 0; h < info.lines.length; h++) {
-      if (info.lines[h].cdnType === "TX" && info.lines[h].hlsLine) {
-        hlsLine = info.lines[h];
-        break;
-      }
+    var profile = await fetchProfileRoom(roomId);
+    var rid = profile.roomId;
+    var data = profile.data;
+    var stream = data.stream || {};
+    var baseList = stream.baseSteamInfoList || [];
+    var rateArray = (stream.flv && stream.flv.rateArray) ||
+      (stream.hls && stream.hls.rateArray) || [];
+    if (!baseList.length || !rateArray.length) {
+      Host.raise("UPSTREAM", "虎牙直播线路为空");
     }
-    if (hlsLine) {
-      var hlsBase = hlsLine.hlsLine + "/" + hlsLine.streamName + ".m3u8?" + hlsLine.flvAntiCode;
-      var hlsQualities = [];
-      for (var hq = 0; hq < info.bitRates.length; hq++) {
-        var hbr = info.bitRates[hq];
-        var hurl = hlsBase;
-        if (hbr.bitRate > 0) hurl += "&ratio=" + hbr.bitRate;
-        hlsQualities.push({
-          roomId: roomId,
-          title: hbr.name,
-          qn: hbr.bitRate,
-          url: hurl,
-          liveCodeType: "hls",
-          liveType: "huya",
-          userAgent: HYSDK_UA,
-          headers: { referer: "https://www.huya.com/" + roomId },
-          playbackHints: { streamFormat: "hls", latencyMode: "standard", isLive: true }
+
+    var uid = await fetchAnonymousUid();
+    if (!uid) uid = randomUid();
+
+    var rates = [];
+    for (var r = 0; r < rateArray.length; r++) {
+      var name = String(rateArray[r].sDisplayName || "");
+      if (!name || name.indexOf("HDR") >= 0) continue;
+      rates.push({ name: name, bitRate: rateArray[r].iBitRate || 0 });
+    }
+    if (!rates.length) {
+      rates = [{ name: "原画", bitRate: 0 }, { name: "超清", bitRate: 2000 }, { name: "流畅", bitRate: 500 }];
+    }
+
+    var groups = [];
+    // HLS 优先：TX、HS 两路（AL 的 HLS 沙盒实测 403，不列出）。
+    var hlsOrder = ["TX", "HS"];
+    for (var h = 0; h < hlsOrder.length; h++) {
+      var want = hlsOrder[h];
+      for (var b = 0; b < baseList.length; b++) {
+        var entry = baseList[b];
+        if (entry.sCdnType !== want || !entry.sHlsUrl || !entry.sStreamName || !entry.sHlsAntiCode) continue;
+        var hlsBase = buildHlsBase(entry.sHlsUrl);
+        var hlsQualities = [];
+        for (var q = 0; q < rates.length; q++) {
+          hlsQualities.push(makeQuality(
+            rid, rates[q].name, rates[q].bitRate,
+            buildSignedUrl(hlsBase, "m3u8", String(entry.sStreamName), String(entry.sHlsAntiCode), uid, rates[q].bitRate),
+            "hls"));
+        }
+        groups.push({
+          cdn: "HLS-" + want,
+          displayName: "虎牙·HLS·" + cdnDisplayName(want),
+          qualitys: hlsQualities
         });
       }
-      cdns.push({
-        cdn: "HLS",
-        displayName: "虎牙·HLS",
-        qualitys: hlsQualities
-      });
     }
-    for (var l = 0; l < info.lines.length; l++) {
-      var line = info.lines[l];
-      // anticode 直接用页面下发的（ctype=huya_live），不再重算。
-      var base = line.line + "/" + line.streamName + ".flv?" + line.flvAntiCode + "&codec=264";
-      var qualities = [];
-      for (var q = 0; q < info.bitRates.length; q++) {
-        var br = info.bitRates[q];
-        var url = base;
-        if (br.bitRate > 0) url += "&ratio=" + br.bitRate;
-        qualities.push({
-          roomId: roomId,
-          title: br.name,
-          qn: br.bitRate,
-          url: url,
-          liveCodeType: "flv",
-          liveType: "huya",
-          userAgent: HYSDK_UA,
-          headers: { referer: "https://www.huya.com/" + roomId },
-          playbackHints: { streamFormat: "flv", latencyMode: "standard", isLive: true }
-        });
+    // 网页端 TX HLS（含蓝光 20M）：失败时跳过，不阻塞主线路。
+    try {
+      var webGroup = await fetchWebTxHls(rid);
+      if (webGroup) groups.push(webGroup);
+    } catch (e) { /* 网页端线路不可用时只用订阅线路 */ }
+    // FLV 备选：三路全列。
+    for (var l = 0; l < baseList.length; l++) {
+      var line = baseList[l];
+      if (!line.sFlvUrl || !line.sStreamName || !line.sFlvAntiCode) continue;
+      var flvBase = buildFlvBase(line.sCdnType, line.sFlvUrl);
+      var suffix = String(line.sFlvUrlSuffix || "flv");
+      var flvQualities = [];
+      for (var q2 = 0; q2 < rates.length; q2++) {
+        flvQualities.push(makeQuality(
+          rid, rates[q2].name, rates[q2].bitRate,
+          buildSignedUrl(flvBase, suffix, String(line.sStreamName), String(line.sFlvAntiCode), uid, rates[q2].bitRate),
+          "flv"));
       }
-      cdns.push({
-        cdn: line.cdnType || ("line" + l),
-        displayName: "虎牙" + (line.cdnType ? "·" + line.cdnType : ""),
-        qualitys: qualities
+      groups.push({
+        cdn: line.sCdnType || ("line" + l),
+        displayName: "虎牙·" + cdnDisplayName(line.sCdnType),
+        qualitys: flvQualities
       });
     }
-    return cdns;
+    return groups;
   }
 
   // ───────────────────────── 分享码解析 ─────────────────────────
