@@ -1,6 +1,5 @@
-// AngelLive 虎牙直播插件
-// 参考: dart_simple_live (https://github.com/xiaoyaocz/dart_simple_live) 的 HuyaSite，
-// 结合 MoYuM/angellive-plugins 的斗鱼插件结构移植而成。
+// AngelLive 虎牙直播插件 v1.1.0
+// 参考: dart_simple_live 的 HuyaSite 思路，结合 MoYuM/angellive-plugins 的斗鱼插件结构。
 //
 // 接口策略（2026-12-10 沙盒实测，见仓库 README 的验证记录）：
 // - 分类: live.cdn.huya.com/liveconfig/game/bussLive?bussType=<1网游/2单机/3手游/8娱乐>
@@ -9,11 +8,12 @@
 // - 搜索: search.cdn.huya.com/?m=Search&do=getSearchContent&v=4（直播间在 response["3"]）
 // - 房间详情/直播状态: m.huya.com/<roomId> 页面，解析 window.HNF_GLOBAL_INIT
 //   （tLiveInfo / tProfileInfo / tLiveStreamInfo），eLiveStatus==2 为直播中
-// - 播放: 页面里的 sFlvUrl + sStreamName + sFlvAntiCode，
-//   anticode 用移动端算法重算（processAnticode，MD5，见下方注释）：
-//   uid 用随机数即可（服务端按查询串里的 uid 自洽校验），无需登录、
-//   无需调 udblgn.huya.com 匿名登录接口。实测随机 uid 拿到的 FLV
-//   返回 HTTP 200 video/x-flv，魔数 FLV 正确。
+// - 播放（v1.1.0 改）：改用 www.huya.com/<roomId> 网页端 hyPlayerConfig 里的
+//   gameStreamInfoList + vMultiStreamInfo，anticoide 直接用页面下发的
+//   sFlvAntiCode（ctype=huya_live，无需重算；页面每次现取，签名是新鲜的）。
+//   关键修正：移动端（m.huya.com，ctype=tars_mobile）返回的 FLV 流声明
+//   60fps、实际只有 30fps，App 按 60fps 渲染会撕裂卡顿；网页端
+//   （ctype=huya_live）返回的流是干净的 30/30，实测顺播。见 README。
 // - 弹幕: 虎牙弹幕走 Tars 二进制协议（wss + TUP），沙盒 JS 内无法
 //   以合理成本实现，manifest 里 danmaku 标 unavailable，相关函数为占位。
 
@@ -189,9 +189,9 @@
     return rooms;
   }
 
-  // ───────────────────────── 房间页解析 ─────────────────────────
+  // ───────────────────────── 房间页解析（移动端，用于详情/直播状态） ─────────────────────────
 
-  // getRoomDetail / getLiveState / getPlayback 共用同一份页面解析结果（内存缓存）
+  // getRoomDetail / getLiveState 共用同一份页面解析结果（内存缓存）
   var roomInfoCache = {};
 
   function parseRoomPage(html, roomId) {
@@ -206,40 +206,10 @@
     } catch (e) {
       Host.raise("PARSE", "虎牙房间页 JSON 解析失败");
     }
-    var topSid = 0, subSid = 0;
-    var topM = html.match(/lChannelId":(\d+)/);
-    var subM = html.match(/lSubChannelId":(\d+)/);
-    if (topM) topSid = parseInt(topM[1], 10) || 0;
-    if (subM) subSid = parseInt(subM[1], 10) || 0;
 
     var roomInfo = jsonObj.roomInfo || {};
     var tLiveInfo = roomInfo.tLiveInfo || {};
     var tProfileInfo = roomInfo.tProfileInfo || {};
-    var streamInfo = (tLiveInfo.tLiveStreamInfo && tLiveInfo.tLiveStreamInfo.vStreamInfo &&
-      tLiveInfo.tLiveStreamInfo.vStreamInfo.value) || [];
-    var bitRateInfo = (tLiveInfo.tLiveStreamInfo && tLiveInfo.tLiveStreamInfo.vBitRateInfo &&
-      tLiveInfo.tLiveStreamInfo.vBitRateInfo.value) || [];
-
-    var lines = [];
-    for (var i = 0; i < streamInfo.length; i++) {
-      var s = streamInfo[i];
-      if (!s.sFlvUrl) continue;
-      lines.push({
-        line: String(s.sFlvUrl),
-        cdnType: String(s.sCdnType || ""),
-        flvAntiCode: String(s.sFlvAntiCode || ""),
-        hlsAntiCode: String(s.sHlsAntiCode || ""),
-        streamName: String(s.sStreamName || ""),
-        presenterUid: topSid
-      });
-    }
-    var bitRates = [];
-    for (var j = 0; j < bitRateInfo.length; j++) {
-      var b = bitRateInfo[j];
-      var name = String(b.sDisplayName || "");
-      if (name.indexOf("HDR") >= 0) continue;
-      bitRates.push({ name: name, bitRate: b.iBitRate || 0 });
-    }
 
     var title = String(tLiveInfo.sIntroduction || "");
     if (!title) title = String(tLiveInfo.sRoomName || "");
@@ -250,11 +220,7 @@
       userName: String(tProfileInfo.sNick || ""),
       userAvatar: String(tProfileInfo.sAvatar180 || ""),
       online: tLiveInfo.lTotalCount,
-      live: roomInfo.eLiveStatus === 2,
-      lines: lines,
-      bitRates: bitRates,
-      topSid: topSid,
-      subSid: subSid
+      live: roomInfo.eLiveStatus === 2
     };
   }
 
@@ -286,110 +252,101 @@
     return { liveState: info.live ? "live" : "close" };
   }
 
-  // ───────────────────────── 播放地址（anticode 重算） ─────────────────────────
-  // 移植自 dart_simple_live 的 processAnticode（移动端变体）：
-  // 取页面下发的 sFlvAntiCode（内含 fm/fs/wsTime 等），把 t 改为 103、
-  // ctype 改为 tars_mobile，用当前时间重算 wsSecret：
-  //   wsSecret = md5( fm前缀 _ uid _ streamName _ md5(seqid|ctype|t) _ wsTime )
-  // 其中 seqid = 当前毫秒时间戳 + uid。uid 不必是真实登录 uid——
-  // 服务端只按查询串里的 uid 自洽校验，随机 uid 实测可播（见 README）。
+  // ───────────────────────── 播放地址（网页端，v1.1.0） ─────────────────────────
+  // 改用 www.huya.com/<roomId> 网页端 hyPlayerConfig 里的 gameStreamInfoList
+  // + vMultiStreamInfo。anticoide 直接用页面下发的 sFlvAntiCode
+  // （ctype=huya_live），不重算——页面每次现取，签名是新鲜的，直接可用。
+  // 实测：网页端流 r_frame_rate=avg_frame_rate=30/1，干净顺播；
+  // 移动端（tars_mobile）流是 60/30 不一致，会撕裂卡顿。见 README。
 
-  function randomUid() {
-    return String(100000000 + Math.floor(Math.random() * 900000000));
-  }
-
-  function getUuid() {
-    var currentTime = Date.now();
-    var randomValue = Math.floor(Math.random() * 4294967295);
-    return String((currentTime % 10000000000 * 1000 + randomValue) % 4294967295);
-  }
-
-  function b64DecodeUtf8(b64) {
-    var binary = atob(b64);
-    var bytes = [];
-    for (var i = 0; i < binary.length; i++) bytes.push(binary.charCodeAt(i) & 0xff);
-    var out = "";
-    var j = 0;
-    while (j < bytes.length) {
-      var c = bytes[j++] & 0xff;
-      if ((c & 0x80) === 0) out += String.fromCharCode(c);
-      else if ((c & 0xe0) === 0xc0) {
-        if (j >= bytes.length) break;
-        out += String.fromCharCode(((c & 0x1f) << 6) | (bytes[j++] & 0x3f));
-      } else if ((c & 0xf0) === 0xe0) {
-        if (j + 1 >= bytes.length) break;
-        var c2 = bytes[j++] & 0x3f, c3 = bytes[j++] & 0x3f;
-        out += String.fromCharCode(((c & 0x0f) << 12) | (c2 << 6) | c3);
+  // 从 HTML 里按 key 提取一个 JSON 数组（括号匹配，容忍字符串内的括号）。
+  function extractJsonArray(html, key) {
+    var ki = html.indexOf('"' + key + '":');
+    if (ki < 0) return null;
+    var start = html.indexOf("[", ki);
+    if (start < 0) return null;
+    var depth = 0, inStr = false, esc = false;
+    for (var p = start; p < html.length; p++) {
+      var c = html[p];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (c === "\\") esc = true;
+        else if (c === '"') inStr = false;
       } else {
-        if (j + 2 >= bytes.length) break;
-        var d1 = bytes[j++] & 0x3f, d2 = bytes[j++] & 0x3f, d3 = bytes[j++] & 0x3f;
-        var uu = ((c & 0x07) << 18) | (d1 << 12) | (d2 << 6) | d3;
-        uu -= 0x10000;
-        out += String.fromCharCode(0xd800 + ((uu >> 10) & 0x3ff));
-        out += String.fromCharCode(0xdc00 + (uu & 0x3ff));
+        if (c === '"') inStr = true;
+        else if (c === "[") depth++;
+        else if (c === "]") {
+          depth--;
+          if (depth === 0) {
+            try {
+              return JSON.parse(html.slice(start, p + 1));
+            } catch (e) {
+              return null;
+            }
+          }
+        }
       }
     }
-    return out;
+    return null;
   }
 
-  function processAnticode(anticode, uid, streamName) {
-    var query = {};
-    var pairs = String(anticode || "").split("&");
-    for (var i = 0; i < pairs.length; i++) {
-      var kv = pairs[i].split("=");
-      if (kv[0]) query[kv[0]] = decodeURIComponent(kv[1] || "");
+  function parseWebStreamPage(html, roomId) {
+    var streamList = extractJsonArray(html, "gameStreamInfoList");
+    if (!streamList || streamList.length === 0) {
+      Host.raise("UPSTREAM", "虎牙网页端未找到 gameStreamInfoList（页面结构可能已变）");
     }
-    query.t = "103";
-    query.ctype = "tars_mobile";
-    var wsTime = Math.floor(Date.now() / 1000 + 21600).toString(16);
-    var seqId = String(Date.now() + parseInt(uid, 10));
-    var fm = b64DecodeUtf8(decodeURIComponent(query.fm || ""));
-    var wsSecretPrefix = fm.split("_")[0];
-    var wsSecretHash = md5(seqId + "|" + query.ctype + "|" + query.t);
-    var wsSecret = md5(wsSecretPrefix + "_" + uid + "_" + streamName + "_" + wsSecretHash + "_" + wsTime);
-    var out = {
-      wsSecret: wsSecret,
-      wsTime: wsTime,
-      seqid: seqId,
-      ctype: query.ctype,
-      ver: "1",
-      fs: query.fs || "",
-      dMod: "mseh-0",
-      sdkPcdn: "1_1",
-      uid: uid,
-      uuid: getUuid(),
-      t: query.t,
-      sv: "202411221719",
-      sdk_sid: "1732862566708",
-      a_block: "0"
-    };
-    var parts = [];
-    var keys = Object.keys(out);
-    for (var k = 0; k < keys.length; k++) {
-      parts.push(encodeURIComponent(keys[k]) + "=" + encodeURIComponent(out[keys[k]]));
+    var lines = [];
+    for (var i = 0; i < streamList.length; i++) {
+      var s = streamList[i];
+      if (!s.sFlvUrl || !s.sStreamName || !s.sFlvAntiCode) continue;
+      lines.push({
+        line: String(s.sFlvUrl),
+        cdnType: String(s.sCdnType || ""),
+        flvAntiCode: String(s.sFlvAntiCode),
+        streamName: String(s.sStreamName)
+      });
     }
-    return parts.join("&");
+    if (lines.length === 0) {
+      Host.raise("UPSTREAM", "虎牙网页端无可用直播流（可能已下播）");
+    }
+    // 清晰度：vMultiStreamInfo 里的 sDisplayName / iBitRate。
+    var bitRates = [];
+    var vm = extractJsonArray(html, "vMultiStreamInfo");
+    if (vm) {
+      for (var j = 0; j < vm.length; j++) {
+        var b = vm[j];
+        var name = String(b.sDisplayName || "");
+        if (!name || name.indexOf("HDR") >= 0) continue;
+        bitRates.push({ name: name, bitRate: b.iBitRate || 0 });
+      }
+    }
+    if (bitRates.length === 0) {
+      bitRates = [{ name: "原画", bitRate: 0 }, { name: "超清", bitRate: 2000 }, { name: "流畅", bitRate: 500 }];
+    }
+    return { roomId: String(roomId), lines: lines, bitRates: bitRates };
+  }
+
+  var webStreamCache = {};
+
+  async function fetchWebStreamInfo(roomId) {
+    if (webStreamCache[roomId]) return webStreamCache[roomId];
+    var html = await httpGet("https://www.huya.com/" + roomId, { "user-agent": UA });
+    var info = parseWebStreamPage(html, roomId);
+    webStreamCache[roomId] = info;
+    return info;
   }
 
   async function getPlayback(payload) {
     var roomId = String(payload.roomId || "");
-    var info = await fetchRoomInfo(roomId);
-    if (!info.lines || info.lines.length === 0) {
-      Host.raise("UPSTREAM", "该房间无可用直播流（可能已下播，或虎牙页面结构已变）");
-    }
-    var bitRates = info.bitRates;
-    if (!bitRates || bitRates.length === 0) {
-      bitRates = [{ name: "原画", bitRate: 0 }, { name: "高清", bitRate: 2000 }];
-    }
-    var uid = randomUid();
+    var info = await fetchWebStreamInfo(roomId);
     var cdns = [];
     for (var l = 0; l < info.lines.length; l++) {
       var line = info.lines[l];
-      var antiCode = processAnticode(line.flvAntiCode, uid, line.streamName);
-      var base = line.line + "/" + line.streamName + ".flv?" + antiCode + "&codec=264";
+      // anticode 直接用页面下发的（ctype=huya_live），不再重算。
+      var base = line.line + "/" + line.streamName + ".flv?" + line.flvAntiCode + "&codec=264";
       var qualities = [];
-      for (var q = 0; q < bitRates.length; q++) {
-        var br = bitRates[q];
+      for (var q = 0; q < info.bitRates.length; q++) {
+        var br = info.bitRates[q];
         var url = base;
         if (br.bitRate > 0) url += "&ratio=" + br.bitRate;
         qualities.push({
