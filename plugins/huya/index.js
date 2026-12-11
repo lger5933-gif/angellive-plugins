@@ -1,4 +1,4 @@
-// AngelLive 虎牙直播插件 v1.3.3
+// AngelLive 虎牙直播插件 v2.0.0（取流见 getPlayback 上方 v2.0.0 说明；旧方案保留为 getPlaybackLegacy 兜底）
 // 参考: 订阅源 CatPaw 包（王二小放牛娃，index.js.md5）里的虎牙直播实现
 // （逐行核对过源码，见 README 的机制说明），结合 MoYuM/angellive-plugins 的插件结构。
 //
@@ -552,7 +552,7 @@
     return false;
   }
 
-  async function getPlayback(payload) {
+  async function getPlaybackLegacy(payload) {
     // 只返回一条线路：画质最好的那条。优先网页端 TX HLS（含蓝光 30M 2K 源画质）；
     // 网页端不可用时兜底订阅方式 HLS TX（最高蓝光 8M 1080p）。永远只返回一组，
     // 用户在 App 里只看到一条线、直接选清晰度，不用再挑线路。
@@ -619,6 +619,451 @@
     }
     if (webGroup) return [webGroup];
     Host.raise("UPSTREAM", "虎牙直播线路为空");
+  }
+
+  // ───────────────────────── v2.0.0：WUP CDN Token + 端侧探测 ─────────────────────────
+  // 参考 xiaoyaocz/dart_simple_live 当前 master 的 HuyaSite：
+  // 1. 每路流现取一次 CDN Token：POST http://wup.huya.com（servant liveui，func getCdnTokenInfoEx，
+  //    Tars/TUP3 二进制；tReq = GetCdnTokenExReq{sStreamName, tId.sHuYaUA="pc_exe&7060000&official"}），
+  //    回 GetCdnTokenExResp.sFlvToken（形如 wsTime=..&fm=..&ctype=..&t=..&fs=..）。
+  // 2. 重算签名：seqid = uid + 毫秒时间；secretHash = md5("seqid|ctype|t")；
+  //    u = rotl64(uid)（低 32 位循环左移 8 位）；wsSecret = md5("fm前缀_u_streamName_secretHash_wsTime")。
+  // 3. URL = sFlvUrl/streamName.flv?wsSecret..&u=..&codec=264[&ratio=码率]；播放只带 HYSDK UA。
+  // 4. 每条线路返回前，先用宿主 Host.http.probe 拉前几个字节验证真的是 FLV（宿主不支持探测时跳过）。
+  //    旧版失败的主要原因：校验 HLS 列表用 Chrome UA、播放却用 HYSDK UA，CDN 按 UA 拒绝。
+
+  var WUP_URLS = ["http://wup.huya.com", "https://wup.huya.com"];
+  var HUYA_UA_TAG = "pc_exe&7060000&official";
+
+  // ── Tars 编解码（只实现 TUP3 用到的类型） ──
+  function utf8Bytes(str) {
+    var out = [];
+    str = String(str || "");
+    for (var i = 0; i < str.length; i++) {
+      var c = str.charCodeAt(i);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+      else if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+        var c2 = str.charCodeAt(++i);
+        var u = 0x10000 + ((c & 0x3ff) << 10) + (c2 & 0x3ff);
+        out.push(0xf0 | (u >> 18), 0x80 | ((u >> 12) & 0x3f), 0x80 | ((u >> 6) & 0x3f), 0x80 | (u & 0x3f));
+      } else out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+    }
+    return out;
+  }
+
+  function utf8String(bytes) {
+    var out = "", i = 0;
+    while (i < bytes.length) {
+      var c = bytes[i++];
+      if (c < 0x80) out += String.fromCharCode(c);
+      else if ((c & 0xe0) === 0xc0) out += String.fromCharCode(((c & 0x1f) << 6) | (bytes[i++] & 0x3f));
+      else if ((c & 0xf0) === 0xe0) { var b2 = bytes[i++] & 0x3f, b3 = bytes[i++] & 0x3f; out += String.fromCharCode(((c & 0x0f) << 12) | (b2 << 6) | b3); }
+      else { var d1 = bytes[i++] & 0x3f, d2 = bytes[i++] & 0x3f, d3 = bytes[i++] & 0x3f; var cp = (((c & 0x07) << 18) | (d1 << 12) | (d2 << 6) | d3) - 0x10000; out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff)); }
+    }
+    return out;
+  }
+
+  function TarsWriter() { this.b = []; }
+  TarsWriter.prototype.head = function (tag, type) {
+    if (tag < 15) this.b.push((tag << 4) | type);
+    else this.b.push(0xf0 | type, tag);
+  };
+  TarsWriter.prototype.int = function (tag, n) {
+    n = Number(n) || 0;
+    var b = this.b;
+    if (n === 0) { this.head(tag, 12); return; }
+    if (n >= -128 && n <= 127) { this.head(tag, 0); b.push(n & 0xff); return; }
+    if (n >= -32768 && n <= 32767) { this.head(tag, 1); b.push((n >> 8) & 0xff, n & 0xff); return; }
+    if (n >= -2147483648 && n <= 2147483647) { this.head(tag, 2); b.push((n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff); return; }
+    this.head(tag, 3);
+    var big = BigInt.asUintN(64, BigInt(n));
+    for (var s = 56; s >= 0; s -= 8) b.push(Number((big >> BigInt(s)) & BigInt(0xff)));
+  };
+  TarsWriter.prototype.str = function (tag, s) {
+    var bytes = utf8Bytes(s);
+    if (bytes.length > 255) {
+      this.head(tag, 7);
+      var n = bytes.length;
+      this.b.push((n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff);
+    } else {
+      this.head(tag, 6);
+      this.b.push(bytes.length);
+    }
+    for (var i = 0; i < bytes.length; i++) this.b.push(bytes[i]);
+  };
+  TarsWriter.prototype.bytes = function (tag, arr) {
+    this.head(tag, 13);
+    this.head(0, 0);
+    this.int(0, arr.length);
+    for (var i = 0; i < arr.length; i++) this.b.push(arr[i] & 0xff);
+  };
+  TarsWriter.prototype.structBegin = function (tag) { this.head(tag, 10); };
+  TarsWriter.prototype.structEnd = function () { this.head(0, 11); };
+  TarsWriter.prototype.mapStrBytes = function (tag, obj) {
+    var keys = Object.keys(obj);
+    this.head(tag, 8);
+    this.int(0, keys.length);
+    for (var i = 0; i < keys.length; i++) { this.str(0, keys[i]); this.bytes(1, obj[keys[i]]); }
+  };
+  TarsWriter.prototype.mapStrStr = function (tag, obj) {
+    var keys = Object.keys(obj || {});
+    this.head(tag, 8);
+    this.int(0, keys.length);
+    for (var i = 0; i < keys.length; i++) { this.str(0, keys[i]); this.str(1, String(obj[keys[i]])); }
+  };
+
+  function TarsReader(bytes, pos) { this.b = bytes; this.p = pos || 0; }
+  TarsReader.prototype.head = function () {
+    var x = this.b[this.p++];
+    var tag = x >> 4, type = x & 0x0f;
+    if (tag === 15) tag = this.b[this.p++];
+    return { tag: tag, type: type };
+  };
+  TarsReader.prototype.num = function (len) {
+    var v = BigInt(0);
+    for (var i = 0; i < len; i++) v = (v << BigInt(8)) | BigInt(this.b[this.p++]);
+    var bits = BigInt.asIntN(len * 8, v);
+    return Number(bits);
+  };
+  TarsReader.prototype.value = function (type) {
+    var b = this.b;
+    switch (type) {
+      case 0: return this.num(1);
+      case 1: return this.num(2);
+      case 2: return this.num(4);
+      case 3: return this.num(8);
+      case 4: this.p += 4; return 0;
+      case 5: this.p += 8; return 0;
+      case 6: { var n6 = b[this.p++]; var s6 = utf8String(b.slice(this.p, this.p + n6)); this.p += n6; return s6; }
+      case 7: { var n7 = this.num(4); var s7 = utf8String(b.slice(this.p, this.p + n7)); this.p += n7; return s7; }
+      case 8: {
+        var lh = this.head(); var size = this.value(lh.type); var m = {};
+        for (var i = 0; i < size; i++) { var kh = this.head(); var k = this.value(kh.type); var vh = this.head(); m[String(k)] = this.value(vh.type); }
+        return m;
+      }
+      case 9: {
+        var lh9 = this.head(); var n9 = this.value(lh9.type); var arr = [];
+        for (var j = 0; j < n9; j++) { var eh = this.head(); arr.push(this.value(eh.type)); }
+        return arr;
+      }
+      case 10: return this.fieldsUntilEnd();
+      case 11: return null;
+      case 12: return 0;
+      case 13: { this.head(); var lh13 = this.head(); var n13 = this.value(lh13.type); var out = b.slice(this.p, this.p + n13); this.p += n13; return out; }
+      default: throw new Error("tars: bad type " + type);
+    }
+  };
+  TarsReader.prototype.fieldsUntilEnd = function () {
+    var obj = {};
+    while (this.p < this.b.length) {
+      var h = this.head();
+      if (h.type === 11) break;
+      obj[h.tag] = this.value(h.type);
+    }
+    return obj;
+  };
+
+  function b64ToBytes(b64) {
+    var bin = atob(String(b64 || ""));
+    var out = new Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i) & 0xff;
+    return out;
+  }
+
+  function bytesToB64(bytes) {
+    var bin = "";
+    for (var i = 0; i < bytes.length; i += 0x2000) bin += String.fromCharCode.apply(null, bytes.slice(i, i + 0x2000));
+    return btoa(bin);
+  }
+
+  function buildCdnTokenRequest(streamName) {
+    // GetCdnTokenExReq { sFlvUrl:0, sStreamName:1, iLoopTime:2, tId:3(HuyaUserId), iAppId:4=66 }
+    var req = new TarsWriter();
+    req.structBegin(0);
+    req.str(0, "");
+    req.str(1, streamName);
+    req.int(2, 0);
+    req.structBegin(3);
+    req.int(0, 0); req.str(1, ""); req.str(2, ""); req.str(3, HUYA_UA_TAG);
+    req.str(4, ""); req.int(5, 0); req.str(6, ""); req.str(7, "");
+    req.structEnd();
+    req.int(4, 66);
+    req.structEnd();
+
+    var data = new TarsWriter();
+    data.mapStrBytes(0, { tReq: req.b });
+
+    var pkt = new TarsWriter();
+    pkt.int(1, 3);          // iVersion = TUP3
+    pkt.int(2, 0);          // cPacketType
+    pkt.int(3, 0);          // iMessageType
+    pkt.int(4, 0);          // iRequestId
+    pkt.str(5, "liveui");
+    pkt.str(6, "getCdnTokenInfoEx");
+    pkt.bytes(7, data.b);
+    pkt.int(8, 0);
+    pkt.mapStrStr(9, {});
+    pkt.mapStrStr(10, {});
+    var total = pkt.b.length + 4;
+    return [(total >>> 24) & 0xff, (total >>> 16) & 0xff, (total >>> 8) & 0xff, total & 0xff].concat(pkt.b);
+  }
+
+  function parseCdnTokenResponse(bytes) {
+    var top = new TarsReader(bytes, 4).fieldsUntilEnd();
+    var sBuffer = top[7];
+    if (!sBuffer || !sBuffer.length) return "";
+    var inner = new TarsReader(sBuffer, 0).fieldsUntilEnd();
+    var dataMap = inner[0] || {};
+    var code = dataMap[""] ? new TarsReader(dataMap[""], 0).fieldsUntilEnd()[0] : 0;
+    if (code) return "";
+    var rspBytes = dataMap.tRsp;
+    if (!rspBytes) return "";
+    var rsp = new TarsReader(rspBytes, 0).fieldsUntilEnd();
+    var st = rsp[0] || {};
+    return String(st[0] || "");
+  }
+
+  var cdnTokenCache = {};
+
+  async function fetchCdnToken(streamName) {
+    var hit = cdnTokenCache[streamName];
+    if (hit && Date.now() - hit.at < 60000) return hit.token;
+    var body = bytesToB64(buildCdnTokenRequest(streamName));
+    for (var i = 0; i < WUP_URLS.length; i++) {
+      try {
+        var resp = await Host.http.request({
+          url: WUP_URLS[i],
+          method: "POST",
+          headers: {
+            "content-type": "application/x-wup",
+            "user-agent": HYSDK_UA,
+            "origin": "https://m.huya.com",
+            "referer": "https://m.huya.com/"
+          },
+          bodyBase64: body,
+          timeout: 10
+        });
+        if (resp.status !== 200 || !resp.bodyBase64) continue;
+        var token = parseCdnTokenResponse(b64ToBytes(resp.bodyBase64));
+        if (token && token.indexOf("fm=") >= 0) {
+          cdnTokenCache[streamName] = { token: token, at: Date.now() };
+          return token;
+        }
+      } catch (e) { /* 换下一个 WUP 入口 */ }
+    }
+    return "";
+  }
+
+  function rotl64(uid) {
+    var t = BigInt(uid);
+    var mask = BigInt(0xFFFFFFFF);
+    var low = t & mask;
+    var rotated = ((low << BigInt(8)) | (low >> BigInt(24))) & mask;
+    return (t & ~mask) | rotated;
+  }
+
+  function buildAntiCodeEx(streamName, uid, antiCode) {
+    var anti = parseAntiCode(antiCode);
+    if (!anti.fm || !anti.wsTime) return "";
+    var ctype = anti.ctype || "huya_pc_exe";
+    var platformId = parseInt(anti.t || "0", 10) || 0;
+    var isWap = platformId === 103;
+    var uidBig = BigInt(uid);
+    var seqId = (uidBig + BigInt(Date.now())).toString();
+    var secretHash = md5(seqId + "|" + ctype + "|" + platformId);
+    var convertUid = rotl64(uidBig).toString();
+    var calcUid = isWap ? uidBig.toString() : convertUid;
+    var fmDecoded;
+    try { fmDecoded = decodeURIComponent(anti.fm); } catch (e) { fmDecoded = anti.fm; }
+    var prefix = b64decode(fmDecoded).split("_")[0];
+    var wsSecret = md5(prefix + "_" + calcUid + "_" + streamName + "_" + secretHash + "_" + anti.wsTime);
+    var parts = [
+      "wsSecret=" + wsSecret,
+      "wsTime=" + anti.wsTime,
+      "seqid=" + seqId,
+      "ctype=" + ctype,
+      "ver=1",
+      "fs=" + (anti.fs || ""),
+      "fm=" + encodeURIComponent(anti.fm),
+      "t=" + platformId
+    ];
+    if (isWap) {
+      var uuid = String(Math.floor(((Date.now() % 1e10) * 1e3 + Math.random() * 1e3) % 0xffffffff));
+      parts.push("uid=" + uidBig.toString(), "uuid=" + uuid);
+    } else {
+      parts.push("u=" + convertUid);
+    }
+    return parts.join("&");
+  }
+
+  // ── 宿主探测：拉前几个字节，判断是否真的能播 ──
+  function canProbe() {
+    return typeof Host !== "undefined" && Host.http && typeof Host.http.probe === "function";
+  }
+
+  async function probeFlv(url, headers) {
+    try {
+      var r = await Host.http.probe({ url: url, headers: headers, timeout: 6, maxBytes: 16 });
+      if (!r || r.status !== 200) return false;
+      var head = b64ToBytes(r.bytesBase64 || "");
+      return head.length >= 3 && head[0] === 0x46 && head[1] === 0x4c && head[2] === 0x56; // "FLV"
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function playbackRates(data) {
+    var stream = data.stream || {};
+    var rateArray = (stream.flv && stream.flv.rateArray) || (stream.hls && stream.hls.rateArray) || [];
+    var rates = [];
+    var seen = {};
+    for (var r = 0; r < rateArray.length; r++) {
+      var name = String(rateArray[r].sDisplayName || "");
+      var br = Number(rateArray[r].iBitRate || 0);
+      if (!name || name.indexOf("HDR") >= 0 || seen[br]) continue;
+      seen[br] = true;
+      rates.push({ name: name, bitRate: br });
+    }
+    if (!rates.length) rates = [{ name: "原画", bitRate: 0 }];
+    // 原画（不带 ratio）放第一，其余按码率从高到低
+    rates.sort(function (a, b) {
+      if (a.bitRate === 0) return -1;
+      if (b.bitRate === 0) return 1;
+      return b.bitRate - a.bitRate;
+    });
+    return rates;
+  }
+
+  function flvQuality(rid, rate, url) {
+    return {
+      roomId: rid,
+      title: rate.name,
+      qn: rate.bitRate,
+      url: rate.bitRate > 0 ? url + "&ratio=" + rate.bitRate : url,
+      liveCodeType: "flv",
+      liveType: "huya",
+      userAgent: HYSDK_UA,
+      headers: { "User-Agent": HYSDK_UA },
+      playbackHints: { streamFormat: "flv", latencyMode: "standard", isLive: true, preferredEngine: "ffmpeg" }
+    };
+  }
+
+  async function getPlayback(payload) {
+    var roomId = String(payload.roomId || "");
+    // 每次取流都重新拿房间信息（profileCache 只在一次取流内复用），避免沿用过期 anticode
+    delete profileCache[roomId];
+    var profile = await fetchProfileRoom(roomId);
+    var rid = profile.roomId;
+    delete profileCache[rid];
+    var data = profile.data;
+    var baseList = (data.stream && data.stream.baseSteamInfoList) || [];
+    var rates = playbackRates(data);
+
+    // 1. 组候选：每个 CDN × uid 方案
+    var candidates = [];
+    for (var b = 0; b < baseList.length; b++) {
+      var e = baseList[b];
+      var streamName = String(e.sStreamName || "");
+      var flvBase = String(e.sFlvUrl || "").replace(/\/+$/, "");
+      if (!streamName || !flvBase) continue;
+      var uids = [];
+      [e.lChannelId, e.lPresenterUid, data.liveData && data.liveData.uid].forEach(function (u) {
+        var s = String(u === undefined || u === null ? "" : u);
+        if (/^\d+$/.test(s) && s !== "0" && uids.indexOf(s) < 0) uids.push(s);
+      });
+      if (!uids.length) uids.push(randomUid());
+      candidates.push({
+        cdnType: String(e.sCdnType || ""),
+        streamName: streamName,
+        flvBase: flvBase,
+        pageAnti: String(e.sFlvAntiCode || ""),
+        uids: uids
+      });
+    }
+    if (!candidates.length) {
+      return getPlaybackLegacy(payload);
+    }
+
+    // 2. 每路取 WUP token（同名流只取一次）
+    var tokens = {};
+    for (var c = 0; c < candidates.length; c++) {
+      var sn = candidates[c].streamName;
+      if (tokens[sn] === undefined) tokens[sn] = await fetchCdnToken(sn);
+    }
+
+    // 3. 生成 URL：WUP token 优先，页面 anticode 兜底；每个 uid 方案一个 URL
+    var variants = [];
+    candidates.forEach(function (cand) {
+      var antiSources = [];
+      if (tokens[cand.streamName]) antiSources.push({ kind: "wup", anti: tokens[cand.streamName] });
+      if (cand.pageAnti) antiSources.push({ kind: "page", anti: cand.pageAnti });
+      antiSources.forEach(function (src) {
+        cand.uids.forEach(function (uid, ui) {
+          var q = buildAntiCodeEx(cand.streamName, uid, src.anti);
+          if (!q) return;
+          variants.push({
+            cand: cand,
+            kind: src.kind,
+            uidRank: ui,
+            url: cand.flvBase + "/" + cand.streamName + ".flv?" + q + "&codec=264"
+          });
+        });
+      });
+    });
+
+    var headers = { "User-Agent": HYSDK_UA };
+    var working = [];
+    if (canProbe() && variants.length) {
+      var results = await Promise.all(variants.map(function (v) { return probeFlv(v.url, headers); }));
+      for (var i = 0; i < variants.length; i++) if (results[i]) working.push(variants[i]);
+    } else {
+      working = variants.slice();
+    }
+
+    // 每个 CDN 只留一条（WUP 优先、uid 方案靠前优先）
+    working.sort(function (a, b) {
+      if (a.kind !== b.kind) return a.kind === "wup" ? -1 : 1;
+      return a.uidRank - b.uidRank;
+    });
+    var byCdn = {};
+    var order = [];
+    working.forEach(function (v) {
+      var key = v.cand.cdnType || v.cand.flvBase;
+      if (byCdn[key]) return;
+      byCdn[key] = v;
+      order.push(key);
+    });
+    var cdnRank = { TX: 0, HS: 1, AL: 2 };
+    order.sort(function (a, b) { return (cdnRank[a] === undefined ? 9 : cdnRank[a]) - (cdnRank[b] === undefined ? 9 : cdnRank[b]); });
+
+    var routes = order.map(function (key) {
+      var v = byCdn[key];
+      return {
+        cdn: "FLV-" + key,
+        displayName: cdnDisplayName(v.cand.cdnType) + " · FLV" + (canProbe() ? "" : "（未验证）"),
+        qualitys: rates.map(function (rate) { return flvQuality(rid, rate, v.url); })
+      };
+    });
+
+    // 4. FLV 全部不通时，退回旧版 HLS 方案（其内部已做列表校验）
+    if (!routes.length || !canProbe()) {
+      try {
+        var legacy = await getPlaybackLegacy(payload);
+        legacy.forEach(function (g) {
+          g.qualitys.forEach(function (q) {
+            // 修正旧版 bug：校验用 Chrome UA，播放也必须用同一个 UA
+            q.userAgent = UA;
+            q.headers = { "User-Agent": UA, "Referer": "https://www.huya.com/" };
+          });
+          routes.push(g);
+        });
+      } catch (e) {
+        if (!routes.length) throw e;
+      }
+    }
+    if (!routes.length) Host.raise("UPSTREAM", "虎牙所有线路都无法拉流（可能已下播或被风控）");
+    return routes;
   }
 
   // ───────────────────────── 分享码解析 ─────────────────────────

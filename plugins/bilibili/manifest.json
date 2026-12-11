@@ -1,1 +1,94 @@
-{"apiVersion":1,"auth":{"required":false},"capabilities":{"categories":"available","danmaku":"available","liveState":"available","playback":"available","roomDetail":"available","rooms":"available","search":"available","shareResolve":"available"},"changelog":["1.0.0：初始版本：分类、房间列表、搜索、播放、弹幕；房间列表走无需签名的老接口 getRoomList，播放走 getRoomPlayInfo（逐档请求 FLV），弹幕走 wss + protover=2（zlib，pako 解压）"],"displayName":"哔哩哔哩直播","entry":"index.js","hostBehavior":{"externalRoomURLTemplate":"https://live.bilibili.com/{roomId}","favoriteIdentityKey":"roomId","liveStateFailureFallback":"unknow","playableLiveStates":["live"],"preserveFavoriteRoomInfoOnRefresh":true,"supportsLiveEndPolling":true,"themeColor":"#FB7299"},"liveTypes":["bilibili"],"platformDescription":"哔哩哔哩直播平台（自建插件，无需登录；弹幕协议已实现，需在 App 内实测）","pluginId":"bilibili","preloadScripts":["md5.js","pako_inflate.min.js"],"shareResolve":{"hosts":["live.bilibili.com","b23.tv"],"keywords":["哔哩哔哩","B站"]},"version":"1.0.0"}
+{
+  "apiVersion": 1,
+  "auth": {
+    "required": false,
+    "credentialKinds": [
+      "cookie"
+    ]
+  },
+  "capabilities": {
+    "categories": "available",
+    "danmaku": "available",
+    "liveState": "available",
+    "playback": "available",
+    "roomDetail": "available",
+    "rooms": "available",
+    "search": "available",
+    "shareResolve": "available"
+  },
+  "changelog": [
+    "2.0.0：登录解锁原画（取流带登录态，失败自动退回匿名）；只签当前档位 + refreshOnSelect，修复签好的地址放久后 403「没有访问资源的许可」；每个 CDN 节点一条线路（FLV 优先，HLS-TS/fMP4 备选，弃用 mcdn）；新增扫码登录（loginFlow 网页扫码 + loginChallenge 原生二维码）与登录校验",
+    "1.0.0：初始版本：分类、房间列表、搜索、播放、弹幕；房间列表走无需签名的老接口 getRoomList，播放走 getRoomPlayInfo（逐档请求 FLV），弹幕走 wss + protover=2（zlib，pako 解压）"
+  ],
+  "displayName": "哔哩哔哩直播",
+  "entry": "index.js",
+  "hostBehavior": {
+    "externalRoomURLTemplate": "https://live.bilibili.com/{roomId}",
+    "favoriteIdentityKey": "roomId",
+    "liveStateFailureFallback": "unknow",
+    "playableLiveStates": [
+      "live"
+    ],
+    "preserveFavoriteRoomInfoOnRefresh": true,
+    "supportsLiveEndPolling": true,
+    "themeColor": "#FB7299"
+  },
+  "liveTypes": [
+    "bilibili"
+  ],
+  "platformDescription": "哔哩哔哩直播（自建插件 v2；扫码登录后解锁原画/蓝光/4K，多 CDN 线路，过期地址自动重签）",
+  "pluginId": "bilibili",
+  "preloadScripts": [
+    "md5.js",
+    "pako_inflate.min.js"
+  ],
+  "shareResolve": {
+    "hosts": [
+      "live.bilibili.com",
+      "b23.tv"
+    ],
+    "keywords": [
+      "哔哩哔哩",
+      "B站"
+    ]
+  },
+  "version": "2.0.0",
+  "capabilityDetails": {
+    "playback": {
+      "status": "available",
+      "auth": "enhances",
+      "reason": "扫码登录 B 站后解锁原画 / 蓝光 / 4K，匿名最高超清 720P"
+    }
+  },
+  "loginFlow": {
+    "kind": "webview",
+    "loginURL": "https://passport.bilibili.com/login",
+    "cookieDomains": [
+      ".bilibili.com"
+    ],
+    "authSignalCookies": [
+      "SESSDATA"
+    ],
+    "successURLKeyword": "bilibili.com",
+    "requiredCookieHint": "扫码登录 B 站，用于解锁原画（需包含 SESSDATA）",
+    "websiteHost": "www.bilibili.com"
+  },
+  "loginChallenge": {
+    "kind": "qrcode",
+    "minLoginChallengeProtocol": 1,
+    "functions": {
+      "create": "createLoginChallenge",
+      "poll": "pollLoginChallenge",
+      "cancel": "cancelLoginChallenge"
+    },
+    "pollIntervalMs": 2000,
+    "timeoutSeconds": 180,
+    "maxRefreshes": 3,
+    "hint": "打开哔哩哔哩 App 扫码，并在手机上确认登录",
+    "preferOn": [
+      "tvos",
+      "macos",
+      "ios"
+    ]
+  }
+}

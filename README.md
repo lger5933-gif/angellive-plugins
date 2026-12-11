@@ -1,5 +1,72 @@
 # angellive-plugins（自建）
 
+给 AngelLive 插件协议用的自建直播源（Lgerkino 与官方 AngelLive App 都能加载）：哔哩哔哩、虎牙、斗鱼、抖音。
+
+## v2（2026-12-11）：登录解锁高画质 + 稳定性重做
+
+**核心结论：高画质的前提是登录**——B 站匿名最高超清 720P30，斗鱼匿名最高蓝光4M，原画都只给登录账号。
+同时旧版「能看高画质但很容易弹出『没有访问资源的许可』」的根因有三个，v2 全部处理：
+
+| 根因 | 现象 | v2 处理 |
+|---|---|---|
+| 开播前把所有档位逐个签好，地址里的 token 有时效 / 一次性 | 放久了或播放器断线重连 → CDN 返回 403 → 弹「没有访问资源的许可」 | 只签当前要播的一档；所有档位 `selectionBehavior: refreshOnSelect`，切换时现签；App 端遇 403/断流自动重签重连（见下） |
+| Lgerkino 宿主只从 `{request:{...}}` 信封里读 `authMode` | 插件写的 `authMode:"platform_cookie"` 从没生效 → 斗鱼 v1.2 的「登录解锁原画」其实一直是匿名 | 宿主修复：平铺请求也认 `authMode`，并按平台域名白名单注入 Cookie |
+| 抖音请求总带匿名 ttwid Cookie | 宿主看到已有 Cookie 就不注入登录态 → 搜索登录态无效 | 已登录时不带匿名 Cookie，改由宿主注入；被风控自动退回匿名 |
+
+### 版本
+
+| 插件 | 版本 | 登录后 | 未登录 | sha256 |
+|---|---|---|---|---|
+| bilibili | 2.0.0 | 原画 / 蓝光 / 4K（随直播间） | 超清 720P | `3d667c61a75337c4908ad8bba7b5492bc2813024238e459ef4f7e9f9c26f2ae6` |
+| douyu | 2.0.0 | 原画 1080P60 / 2K | 蓝光4M | `1707e0113abba149b9de99b5f2c757feb9b6f945fa460e19ef792a482c3c9961` |
+| douyin | 1.1.0 | 全画质 + 搜索 + 登录态取流 | 全画质（无搜索） | `37aeaf67be3f896f77f1347e40daa605482bad8d8478e9f0d89a0021ff5998e3` |
+| huya | 2.0.0 | 同左（虎牙不需要登录） | WUP 实时 Token + 端侧探测，只给能播的 FLV 线路 | `2189d3e0ee0239e5c611334e3293fd27cfe9866b5b30ec241f8c6f756e9a7816` |
+
+### 虎牙 v2.0.0（2026-12-11）
+
+v1.3.3 在 App 里「直播流已失效，正在重新获取」后一直缓冲，原因是插件校验 HLS 播放列表用的是 Chrome UA，
+返回给播放器的却是 HYSDK UA，虎牙 CDN 按 UA 拒绝分片。v2 换成 dart_simple_live 当前在用的取流方式：
+
+1. 每路流现取 CDN Token：`POST http://wup.huya.com`（Tars/TUP3，servant `liveui`，func `getCdnTokenInfoEx`，
+   `tId.sHuYaUA = pc_exe&7060000&official`），回 `sFlvToken`。插件里手写了最小 Tars 编解码。
+2. 重算签名：`seqid = uid + 毫秒`，`secretHash = md5(seqid|ctype|t)`，`u = rotl64(uid)`，
+   `wsSecret = md5(fm前缀_u_streamName_secretHash_wsTime)`；URL 加 `&codec=264`，原画不带 `ratio`。
+3. 播放只带 `HYSDK(Windows, 30000002)_APP(pc_exe&7060000&official)_SDK(trans&2.32.3.5646)` UA，FFmpeg 播 FLV。
+4. 返回前用宿主新增的 `Host.http.probe`（只读前 16 字节就断开）验证 FLV 头，只给真能拉到的 CDN；
+   宿主不支持探测（官方 AngelLive）时全部返回并标「未验证」，另附旧版 HLS 线路兜底。
+
+## 线路与清晰度
+
+- **B 站**：每个 CDN 节点一条线路，FLV(H.264) 优先 → HLS-TS → HLS-fMP4 → HLS-fMP4 H.265；mcdn(P2P) 节点不用。
+  线路 ID 是 `flv-1 / hls-1 …`，重签后能对回同一条线路。登录态取流失败（Cookie 失效 / -352 风控）自动退回匿名。
+- **斗鱼**：`cdnsWithName` 每个 CDN 一条线路（当前签到的 CDN 第一，scdn 最后）；`iar=0&ive=0` 关掉自适应降码率，
+  `hevc=0` 只取 H.264；登录后用 Cookie 里的 `dy_did` 当取流 did。
+- 当前真正签到的档位排第一；被服务端降级的更高档位如实标注「（需登录）」，不谎报画质。
+
+### 扫码登录
+
+- manifest 声明了 `loginFlow`（网页扫码）；B 站另声明 `loginChallenge`（原生二维码，官方 AngelLive 宿主可用）。
+- Lgerkino：直播 →「Angel Live 插件与凭证」→ 平台登录 Cookie 金库 → 每个平台右侧「扫码」。
+  B 站走原生扫码页；斗鱼/抖音打开平台官方登录页（桌面版，默认显示二维码），用手机 App 扫码确认即可，
+  单台 iPhone 可「保存二维码」后在 App 扫一扫里选相册。登录成功后自动保存到 Keychain 并调用插件 `validateCredential` 校验。
+
+### 上线
+
+```
+# 1. 把本目录覆盖到仓库根目录后
+git add -A && git commit -m "v2: login-unlocked quality + on-demand re-signing" && git push
+# 2. App 里「全部热更」即可（索引地址不变）
+https://ghfast.top/https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/plugins.json
+```
+
+改源码后重新打包：`cd plugins/<id> && zip -q -X ../../dist/<id>-<version>.zip manifest.json index.js <preloadScripts...>`，
+再把 `sha256sum dist/*.zip` 填回 `plugins.json`。
+
+---
+
+## 历史记录（v1，2026-12-10）
+
+
 给 [AngelLive](https://github.com/pcccccc/AngelLive) 用的自建插件源：**哔哩哔哩、虎牙、斗鱼、抖音**四家直播。
 官方插件源（`pcccccc/LiveParse` / `plugins.carsonn.works`）已失效；
 市面上唯一可用的第三方源 MoYuM/angellive-plugins 只有斗鱼和抖音，

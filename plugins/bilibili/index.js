@@ -1,22 +1,23 @@
-// AngelLive 哔哩哔哩直播插件
+// AngelLive 哔哩哔哩直播插件 v2.0.0
 // 参考: dart_simple_live (https://github.com/xiaoyaocz/dart_simple_live) 的 BilibiliSite，
 // 结合 MoYuM/angellive-plugins 的斗鱼插件结构移植而成。
 //
-// 接口策略（2026-12-10 沙盒实测，见仓库 README 的验证记录）：
-// - 分类: room/v1/Area/getList，无需签名、无需 Cookie
-// - 房间列表: room/v1/area/getRoomList（老接口），无需 WBI 签名、无需 Cookie；
-//   新接口 second/getList / getListByArea 即使带正确 WBI 签名也回 -352，
-//   故房间列表一律走老接口（推荐 parent_area_id=0&area_id=0）。
-// - 搜索: api.bilibili.com/x/web-interface/search/type?search_type=live，无需签名
-// - 房间详情/直播状态: getInfoByRoom 需 WBI 签名；Room/get_info 无需签名
-// - 注意：不要带 buvid Cookie！实测 spi 下发的 buvid3 再带回请求会立刻触发
-//   B站 403 风控（无 Cookie 则 200）。全部接口均不带 Cookie 即可工作。
-// - 播放: getRoomPlayInfo，无需 WBI 签名、无需登录；按 accept_qn 逐档请求，
-//   取 http_stream/flv（avc），无 flv 时退到 http_hls/ts（m3u8）
-// - 弹幕: getDanmuInfo（WBI）拿 token + host，走 wss://<host>/sub，
-//   认证包 protover=2，弹幕帧为 zlib 压缩（pako inflate 解压），
-//   心跳 op=2（空包）每 30 秒。wss 未能在沙盒内实测（沙盒出口禁 wss），
-//   协议实现与 dart_simple_live 一致，须在 App 内实测。
+// v2.0.0 重点（画质 + 稳定性，前提是登录）：
+// - 登录：取流 getRoomPlayInfo 带 authMode:"platform_cookie"，宿主有 B 站登录态（SESSDATA）
+//   时注入 Cookie，解锁原画 / 蓝光 / 4K（匿名会被服务端静默降到超清 720P30）。
+//   登录态请求失败（Cookie 失效 / 风控）时自动退回匿名请求，保证一定能出流。
+// - 稳定：只请求「当前要播的那一档」，不再开播前把所有档位逐个签一遍（旧做法慢、且签好的
+//   地址放久了会过期 → 播放器 403「没有访问资源的许可」）。所有档位都带
+//   playbackHints.selectionBehavior = "refreshOnSelect"，切换清晰度 / 宿主自动重连时现签现播。
+// - 多线路：每个 CDN 节点单独成一条线路（FLV 优先，HLS-TS / HLS-fMP4 备选），mcdn(P2P) 节点不用。
+// - 扫码登录：manifest 声明 loginFlow（网页扫码）与 loginChallenge（原生二维码，
+//   官方 AngelLive 宿主可用）；Lgerkino 宿主走原生 B 站扫码页，Cookie 自动共享给本插件。
+//
+// 其余接口策略（2026-12-10 沙盒实测，见仓库 README）：
+// - 分类 room/v1/Area/getList、房间列表 room/v1/area/getRoomList（老接口，无需签名）
+// - 搜索 x/web-interface/search/type?search_type=live；详情 getInfoByRoom（WBI）
+// - 浏览类接口一律不带 Cookie（实测带 spi 下发的 buvid3 会触发 403），只有取流与登录校验带登录态。
+// - 弹幕 getDanmuInfo（WBI）+ wss://<host>/sub，protover=2（zlib，pako 解压）
 
 (function () {
   var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -297,17 +298,72 @@
     return { liveState: liveStatus === 1 ? "live" : "close" };
   }
 
-  // ───────────────────────── 播放地址 ─────────────────────────
+  // ───────────────────────── 登录态 ─────────────────────────
 
-  function pickStreamUrls(playurlInfo) {
-    // 返回 { flv: [url], hls: [url] }，mcdn 排后。
-    // 注意：不要按 current_qn 过滤——匿名请求高档位时服务端可能静默降档
-    // （如请求 qn=10000 原画仍回 current_qn=250 的流），过滤会把可用流也丢掉；
-    // 档位认领只看 current_qn（见 getPlayback），同一真实档位只保留一条。
-    var out = { flv: [], hls: [] };
-    var playurl = playurlInfo && playurlInfo.playurl;
-    if (!playurl || !playurl.stream) return out;
-    var streams = playurl.stream;
+  function cookieHeader() {
+    try { return String(Host.session.getCookieHeader("bilibili") || ""); } catch (e) { return ""; }
+  }
+
+  function hasLogin() {
+    return /(^|;\s*)SESSDATA=[^;]+/.test(cookieHeader());
+  }
+
+  // ───────────────────────── 播放地址（v2.0.0） ─────────────────────────
+
+  var QN_NAMES = { 30000: "杜比", 20000: "4K", 10000: "原画", 401: "蓝光杜比", 400: "蓝光", 250: "超清", 150: "高清", 80: "流畅" };
+  var DEFAULT_QN = 10000;
+
+  async function requestPlayInfo(roomId, qn, useLogin) {
+    var url = "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo" +
+      "?room_id=" + encodeURIComponent(roomId) +
+      "&protocol=0,1&format=0,1,2&codec=0,1&qn=" + qn +
+      "&platform=web&ptype=8&dolby=5&panorama=1";
+    var req = {
+      url: url,
+      method: "GET",
+      headers: { "user-agent": UA, "referer": REFERER, "origin": "https://live.bilibili.com" },
+      timeout: 15
+    };
+    if (useLogin) req.authMode = "platform_cookie";
+    var resp = await Host.http.request(req);
+    if (resp.status === 412 || resp.status === 429 || (resp.status === 403 && !useLogin)) {
+      await sleep(1500);
+      resp = await Host.http.request(req);
+    }
+    if (resp.status < 200 || resp.status >= 300) {
+      Host.raise("NETWORK", "HTTP " + resp.status + ": getRoomPlayInfo");
+    }
+    var result;
+    try { result = JSON.parse(resp.bodyText); } catch (e) { Host.raise("PARSE", "getRoomPlayInfo 响应不是 JSON"); }
+    if (result.code !== 0 || !result.data) {
+      Host.raise("UPSTREAM", "获取播放地址失败 code=" + result.code + " " + (result.message || ""));
+    }
+    if (result.data.live_status !== undefined && result.data.live_status !== 1) {
+      Host.raise("NOT_LIVE", "主播未开播");
+    }
+    if (!result.data.playurl_info || !result.data.playurl_info.playurl) {
+      Host.raise("NOT_LIVE", "主播未开播或暂无播放地址");
+    }
+    return result.data.playurl_info;
+  }
+
+  // 登录态优先，失败（Cookie 失效、-352 风控等）自动退回匿名，保证出流。
+  async function fetchPlayInfo(roomId, qn) {
+    if (hasLogin()) {
+      try {
+        return { info: await requestPlayInfo(roomId, qn, true), loggedIn: true };
+      } catch (e) {
+        if (e && e.code === "NOT_LIVE") throw e;
+      }
+    }
+    return { info: await requestPlayInfo(roomId, qn, false), loggedIn: false };
+  }
+
+  // 把 playurl 拆成「格式 × CDN 节点」的候选：
+  // [{ key, format: "flv"|"ts"|"fmp4", codec, host, url, currentQn, acceptQn }]
+  function collectCandidates(playurl) {
+    var out = [];
+    var streams = (playurl && playurl.stream) || [];
     for (var s = 0; s < streams.length; s++) {
       var formats = streams[s].format || [];
       for (var f = 0; f < formats.length; f++) {
@@ -315,129 +371,230 @@
         var codecs = fmt.codec || [];
         for (var c = 0; c < codecs.length; c++) {
           var codec = codecs[c];
-          if (codec.codec_name !== "avc") continue; // 只要 AVC，HEVC 很多播放器不支持
-          var baseUrl = codec.base_url || "";
           var urlInfos = codec.url_info || [];
           for (var u = 0; u < urlInfos.length; u++) {
-            var url = urlInfos[u].host + baseUrl + (urlInfos[u].extra || "");
-            if (fmt.format_name === "flv") out.flv.push(url);
-            else if (fmt.format_name === "ts" || fmt.format_name === "fmp4") out.hls.push(url);
+            var host = String(urlInfos[u].host || "");
+            if (!host) continue;
+            out.push({
+              format: String(fmt.format_name || ""),
+              codec: String(codec.codec_name || ""),
+              host: host,
+              url: host + String(codec.base_url || "") + String(urlInfos[u].extra || ""),
+              currentQn: Number(codec.current_qn || 0),
+              acceptQn: (codec.accept_qn || []).map(Number)
+            });
           }
         }
       }
     }
-    var mcdnLast = function (a, b) {
-      var aM = a.indexOf("mcdn") >= 0, bM = b.indexOf("mcdn") >= 0;
-      if (aM && !bM) return 1;
-      if (!aM && bM) return -1;
-      return 0;
-    };
-    out.flv.sort(mcdnLast);
-    out.hls.sort(mcdnLast);
     return out;
   }
 
-  async function requestPlayInfo(roomId, qn) {
-    var url = "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo" +
-      "?room_id=" + roomId + "&protocol=0,1&format=0,2&codec=0&platform=web" +
-      (qn !== undefined ? "&qn=" + qn : "");
-    var result = await httpGetJSON(url);
-    if (result.code !== 0 || !result.data || !result.data.playurl_info) {
-      Host.raise("UPSTREAM", "获取播放地址失败 code=" + result.code);
+  function isMcdn(host) {
+    return /mcdn|szbdyd|:\d{4,5}$/i.test(host);
+  }
+
+  function shortHost(host) {
+    var m = /^https?:\/\/([^\/:]+)/.exec(host);
+    var h = m ? m[1] : host;
+    var g = /(cn-[a-z]+-[a-z]+-\d+-\d+|gotcha\d+|[a-z]+\d*)\./i.exec(h);
+    return g ? g[1] : h;
+  }
+
+  // 线路顺序：FLV(AVC) > HLS-TS(AVC) > HLS-fMP4(AVC) > HLS-fMP4(HEVC)。
+  // 线路 cdn 用「格式-序号」这种稳定 ID，宿主重签后能按 cdn 对回同一条线路（节点域名每次会变）。
+  var FORMAT_ORDER = [
+    { format: "flv", codec: "avc", id: "flv", label: "FLV", codeType: "flv", streamFormat: "flv" },
+    { format: "ts", codec: "avc", id: "hls", label: "HLS", codeType: "m3u8", streamFormat: "hls" },
+    { format: "fmp4", codec: "avc", id: "fmp4", label: "HLS-fMP4", codeType: "m3u8", streamFormat: "hls" },
+    { format: "fmp4", codec: "hevc", id: "fmp4hevc", label: "HLS-fMP4 H.265", codeType: "m3u8", streamFormat: "hls" }
+  ];
+  var MAX_NODES_PER_FORMAT = 2;
+
+  function buildRoutes(roomId, info, loggedIn, requestedQn) {
+    var playurl = info.playurl;
+    var qnDesc = {};
+    var gq = playurl.g_qn_desc || [];
+    for (var i = 0; i < gq.length; i++) qnDesc[Number(gq[i].qn)] = String(gq[i].desc || "");
+    var nameOf = function (qn) { return qnDesc[qn] || QN_NAMES[qn] || ("清晰度 " + qn); };
+
+    var all = collectCandidates(playurl);
+    var routes = [];
+    for (var k = 0; k < FORMAT_ORDER.length; k++) {
+      var spec = FORMAT_ORDER[k];
+      var cands = all.filter(function (x) { return x.format === spec.format && x.codec === spec.codec; });
+      if (cands.length === 0) continue;
+      var good = cands.filter(function (x) { return !isMcdn(x.host); });
+      if (good.length > 0) cands = good;
+      // 同一节点去重
+      var seenHost = {};
+      cands = cands.filter(function (x) { if (seenHost[x.host]) return false; seenHost[x.host] = true; return true; });
+
+      for (var n = 0; n < cands.length && n < MAX_NODES_PER_FORMAT; n++) {
+        var cand = cands[n];
+        var actualQn = cand.currentQn || requestedQn;
+        var accept = cand.acceptQn.length ? cand.acceptQn.slice() : [actualQn];
+        if (accept.indexOf(actualQn) < 0) accept.unshift(actualQn);
+        // 当前真正签到的那一档放第一个（宿主默认播第一档），其余按清晰度从高到低
+        accept.sort(function (a, b) { return b - a; });
+        accept = [actualQn].concat(accept.filter(function (q) { return q !== actualQn; }));
+
+        var qualitys = accept.map(function (qn) {
+          var title = nameOf(qn);
+          if (qn > actualQn && qn === requestedQn) title += loggedIn ? "（暂不可用）" : "（需登录）";
+          else if (qn > actualQn && !loggedIn && qn >= 400) title += "（需登录）";
+          return {
+            roomId: roomId,
+            title: title,
+            qn: qn,
+            // 非当前档位先放当前地址占位，选择时宿主按 refreshOnSelect 重新签名
+            url: cand.url,
+            liveCodeType: spec.codeType,
+            liveType: "bilibili",
+            userAgent: UA,
+            headers: { referer: REFERER, origin: "https://live.bilibili.com" },
+            requestContext: { qn: String(qn), format: spec.id },
+            playbackHints: {
+              streamFormat: spec.streamFormat,
+              latencyMode: "standard",
+              isLive: true,
+              selectionBehavior: "refreshOnSelect"
+            }
+          };
+        });
+
+        routes.push({
+          cdn: spec.id + "-" + (n + 1),
+          displayName: spec.label + " · " + shortHost(cand.host) + (loggedIn ? "" : " · 未登录"),
+          requestContext: { cdn: spec.id + "-" + (n + 1) },
+          qualitys: qualitys
+        });
+      }
     }
-    return result.data.playurl_info;
+    return routes;
   }
 
   async function getPlayback(payload) {
     var roomId = String(payload.roomId || "");
-    var first = await requestPlayInfo(roomId);
-    var qnDesc = {};
-    var gQnDesc = (first.playurl && first.playurl.g_qn_desc) || [];
-    for (var i = 0; i < gQnDesc.length; i++) {
-      qnDesc[gQnDesc[i].qn] = String(gQnDesc[i].desc || "");
-    }
-
-    // 首轮响应里 avc/flv 的 accept_qn 就是该房间实际可用的档位
-    var acceptQn = [];
-    var streams = (first.playurl && first.playurl.stream) || [];
-    outer:
-    for (var s = 0; s < streams.length; s++) {
-      var formats = streams[s].format || [];
-      for (var f = 0; f < formats.length; f++) {
-        if (formats[f].format_name !== "flv") continue;
-        var codecs = formats[f].codec || [];
-        for (var c = 0; c < codecs.length; c++) {
-          if (codecs[c].codec_name === "avc" && codecs[c].accept_qn) {
-            acceptQn = codecs[c].accept_qn;
-            break outer;
-          }
-        }
-      }
-    }
-    if (acceptQn.length === 0) acceptQn = [250];
-
-    var qualities = [];
-    var seenQn = {};
-    for (var q = 0; q < acceptQn.length; q++) {
-      var qn = acceptQn[q];
-      var info;
-      try {
-        info = await requestPlayInfo(roomId, qn);
-      } catch (e) {
-        continue;
-      }
-      var urls = pickStreamUrls(info);
-      // current_qn 为准认领档位（服务端可能静默降档）
-      var actualQn = qn;
-      var ss = (info.playurl && info.playurl.stream) || [];
-      for (var s2 = 0; s2 < ss.length; s2++) {
-        var fs2 = ss[s2].format || [];
-        for (var f2 = 0; f2 < fs2.length; f2++) {
-          var cs2 = fs2[f2].codec || [];
-          for (var c2 = 0; c2 < cs2.length; c2++) {
-            if (cs2[c2].codec_name === "avc" && cs2[c2].current_qn !== undefined) {
-              actualQn = cs2[c2].current_qn;
-            }
-          }
-        }
-      }
-      if (seenQn[actualQn]) continue;
-      seenQn[actualQn] = true;
-
-      if (urls.flv.length > 0) {
-        qualities.push({
-          roomId: roomId,
-          title: qnDesc[actualQn] || ("清晰度 " + actualQn),
-          qn: actualQn,
-          url: urls.flv[0],
-          liveCodeType: "flv",
-          liveType: "bilibili",
-          userAgent: UA,
-          headers: { referer: REFERER },
-          playbackHints: { streamFormat: "flv", latencyMode: "standard", isLive: true }
-        });
-      } else if (urls.hls.length > 0) {
-        qualities.push({
-          roomId: roomId,
-          title: (qnDesc[actualQn] || ("清晰度 " + actualQn)) + " (HLS)",
-          qn: actualQn,
-          url: urls.hls[0],
-          liveCodeType: "hls",
-          liveType: "bilibili",
-          userAgent: UA,
-          headers: { referer: REFERER },
-          playbackHints: { streamFormat: "hls", latencyMode: "standard", isLive: true }
-        });
-      }
-    }
-    if (qualities.length === 0) {
+    if (!roomId) Host.raise("INVALID_ARGS", "房间号为空");
+    var requestedQn = Number(payload.qn || 0) || DEFAULT_QN;
+    var res = await fetchPlayInfo(roomId, requestedQn);
+    var routes = buildRoutes(roomId, res.info, res.loggedIn, requestedQn);
+    if (routes.length === 0) {
       Host.raise("UPSTREAM", "未获取到任何可用播放地址（房间可能已下播）");
     }
-    return [{
-      cdn: "bilibili",
-      displayName: "哔哩哔哩",
-      qualitys: qualities
-    }];
+    // 宿主重签时传回 cdn：把同一条线路排到第一位
+    var wantCdn = String(payload.cdn || "");
+    if (wantCdn) {
+      for (var i = 0; i < routes.length; i++) {
+        if (routes[i].cdn === wantCdn) {
+          var hit = routes.splice(i, 1)[0];
+          routes.unshift(hit);
+          break;
+        }
+      }
+    }
+    return routes;
+  }
+
+  // ───────────────────────── 凭证 / 扫码登录 ─────────────────────────
+
+  // Cookie 由宿主保存并在 authMode=platform_cookie 的请求里注入，插件侧不持有。
+  function setCredential(payload) {
+    var cookie = String((payload && (payload.credential || payload.cookie)) || "").trim();
+    return { ok: true, status: { state: cookie || hasLogin() ? "unknown" : "missing" } };
+  }
+
+  function clearCredential() {
+    return { ok: true };
+  }
+
+  async function validateCredential(payload) {
+    try {
+      var resp = await Host.http.request({
+        url: "https://api.bilibili.com/x/web-interface/nav",
+        method: "GET",
+        headers: { "user-agent": UA, "referer": "https://www.bilibili.com/" },
+        authMode: "platform_cookie",
+        timeout: 12
+      });
+      var result = JSON.parse(resp.bodyText || "{}");
+      if (result.code === 0 && result.data && result.data.isLogin) {
+        var vip = result.data.vipStatus === 1 ? " · 大会员" : "";
+        return { state: "valid", message: "已登录：" + String(result.data.uname || "") + vip + "（可解锁原画）", uid: String(result.data.mid || "") };
+      }
+      if (result.code === -101 || (result.data && result.data.isLogin === false)) {
+        return { state: "expired", message: "B 站登录态无效或已过期，请重新扫码" };
+      }
+      return { state: "unknown", message: "B 站返回 code=" + result.code };
+    } catch (e) {
+      return { state: "unknown", message: String(e && e.message ? e.message : e) };
+    }
+  }
+
+  // 官方 AngelLive 宿主的二维码登录挑战（loginChallenge 协议 v2，login_transaction 事务 Cookie Jar）。
+  // Lgerkino 宿主不走这里（用原生 B 站扫码页），宿主不支持事务时抛 UNSUPPORTED 回退网页登录。
+  var loginChallenges = {};
+
+  function requireLoginTransaction() {
+    var caps = (typeof Host !== "undefined" && Host.capabilities) || {};
+    if (!caps.loginTransaction) Host.raise("UNSUPPORTED", "宿主不支持登录事务，请改用网页扫码登录");
+  }
+
+  async function passportGet(url, transactionId) {
+    var resp = await Host.http.request({
+      url: url,
+      method: "GET",
+      headers: { "user-agent": UA, "referer": "https://passport.bilibili.com/login" },
+      authMode: "login_transaction",
+      transactionId: transactionId,
+      timeout: 12
+    });
+    if (resp.status < 200 || resp.status >= 300) Host.raise("NETWORK", "HTTP " + resp.status);
+    try { return JSON.parse(resp.bodyText || "{}"); } catch (e) { Host.raise("PARSE", "登录接口返回非 JSON"); }
+  }
+
+  async function createLoginChallenge(payload) {
+    requireLoginTransaction();
+    var tx = String(payload.transactionId || "");
+    var result = await passportGet("https://passport.bilibili.com/x/passport-login/web/qrcode/generate?source=main-fe-header", tx);
+    if (result.code !== 0 || !result.data || !result.data.qrcode_key) {
+      Host.raise("UPSTREAM", "生成二维码失败 code=" + result.code);
+    }
+    var challengeId = "bili-" + Date.now() + "-" + Math.floor(Math.random() * 1e6);
+    loginChallenges[challengeId] = { key: String(result.data.qrcode_key), tx: tx };
+    return {
+      kind: "qrcode",
+      challengeId: challengeId,
+      qrContent: String(result.data.url),
+      initialPollDelayMs: 1500,
+      pollIntervalMs: 2000,
+      expiresAt: Date.now() + 170000,
+      hint: "打开哔哩哔哩 App 扫码，并在手机上确认登录"
+    };
+  }
+
+  async function pollLoginChallenge(payload) {
+    var ch = loginChallenges[String(payload.challengeId || "")];
+    if (!ch) return { state: "failed", rawStatus: -1, message: "二维码已失效，请刷新" };
+    var result = await passportGet(
+      "https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=" +
+      encodeURIComponent(ch.key) + "&source=main-fe-header", ch.tx);
+    var code = result.data ? Number(result.data.code) : -1;
+    if (code === 0) {
+      // 登录成功：poll 响应的 Set-Cookie（SESSDATA / bili_jct / DedeUserID）已被宿主吸收进事务 Jar
+      delete loginChallenges[String(payload.challengeId)];
+      return { state: "confirmed", rawStatus: 0, message: "登录成功" };
+    }
+    if (code === 86101) return { state: "waiting", rawStatus: code, message: "" };
+    if (code === 86090) return { state: "scanned", rawStatus: code, message: "已扫码，请在手机上确认" };
+    if (code === 86038) return { state: "expired", rawStatus: code, message: "二维码已过期" };
+    return { state: "failed", rawStatus: code, message: String((result.data && result.data.message) || result.message || "登录失败") };
+  }
+
+  function cancelLoginChallenge(payload) {
+    delete loginChallenges[String((payload && payload.challengeId) || "")];
+    return { ok: true };
   }
 
   // ───────────────────────── 分享码解析 ─────────────────────────
@@ -655,6 +812,12 @@
     getLiveState: getLiveState,
     getPlayback: getPlayback,
     resolveShare: resolveShare,
+    setCredential: setCredential,
+    clearCredential: clearCredential,
+    validateCredential: validateCredential,
+    createLoginChallenge: createLoginChallenge,
+    pollLoginChallenge: pollLoginChallenge,
+    cancelLoginChallenge: cancelLoginChallenge,
     getDanmaku: getDanmaku,
     createDanmakuSession: createDanmakuSession,
     onDanmakuOpen: onDanmakuOpen,

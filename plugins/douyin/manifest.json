@@ -1,0 +1,74 @@
+{
+  "pluginId": "douyin",
+  "version": "1.1.0",
+  "apiVersion": 1,
+  "liveTypes": [
+    "douyin"
+  ],
+  "entry": "index.js",
+  "preloadScripts": [
+    "a_bogus.js",
+    "webmssdk.js",
+    "pako_inflate.min.js",
+    "proto.js"
+  ],
+  "displayName": "抖音直播",
+  "platformDescription": "抖音直播（自建插件；匿名可看全部画质，扫码登录后取流/搜索更稳）",
+  "changelog": [
+    "1.1.0：登录后浏览/取流/搜索带登录态，被风控时自动退回匿名 ttwid；修复搜索请求总带匿名 Cookie 导致登录态不生效；清晰度标题标注分辨率/H.265；扫码登录（网页二维码）",
+    "1.0.0：初始版本：分类、房间列表、播放、弹幕、分享链接解析；关键词搜索需登录抖音账号，未登录时可直接输入房间号或粘贴直播间链接"
+  ],
+  "auth": {
+    "required": false,
+    "credentialKinds": [
+      "cookie"
+    ]
+  },
+  "loginFlow": {
+    "kind": "webview",
+    "loginURL": "https://www.douyin.com/",
+    "cookieDomains": [
+      ".douyin.com"
+    ],
+    "authSignalCookies": [
+      "sessionid",
+      "sessionid_ss"
+    ],
+    "successURLKeyword": "douyin.com",
+    "requiredCookieHint": "扫码登录抖音（需包含 sessionid），用于搜索与更稳定的取流",
+    "websiteHost": "www.douyin.com"
+  },
+  "hostBehavior": {
+    "favoriteIdentityKey": "roomId",
+    "preserveFavoriteRoomInfoOnRefresh": true,
+    "liveStateFailureFallback": "unknow",
+    "supportsLiveEndPolling": true,
+    "playableLiveStates": [
+      "live"
+    ],
+    "externalRoomURLTemplate": "https://live.douyin.com/{roomId}",
+    "themeColor": "#FE2C55"
+  },
+  "shareResolve": {
+    "hosts": [
+      "live.douyin.com",
+      "v.douyin.com",
+      "www.douyin.com",
+      "webcast.amemv.com",
+      "www.iesdouyin.com"
+    ],
+    "keywords": [
+      "抖音"
+    ]
+  },
+  "capabilities": {
+    "categories": "available",
+    "rooms": "available",
+    "playback": "available",
+    "search": "available",
+    "roomDetail": "available",
+    "liveState": "available",
+    "shareResolve": "available",
+    "danmaku": "available"
+  }
+}

@@ -1,6 +1,6 @@
 {
   "pluginId": "douyu",
-  "version": "1.2.0",
+  "version": "2.0.0",
   "apiVersion": 1,
   "liveTypes": [
     "douyu"
@@ -10,8 +10,9 @@
     "cryptojs.js"
   ],
   "displayName": "斗鱼直播",
-  "platformDescription": "斗鱼直播平台（自建插件；登录后解锁原画 1080P60，匿名最高蓝光4M）",
+  "platformDescription": "斗鱼直播（自建插件 v2；扫码登录后解锁原画 1080P60/2K，多 CDN 线路，过期地址自动重签）",
   "changelog": [
+    "2.0.0：登录真正生效（配合宿主修复 platform_cookie 注入），登录后用 Cookie 里的 dy_did 取流；只签当前档位 + refreshOnSelect，修复 token 过期 / 重连 403「没有访问资源的许可」；cdnsWithName 每个 CDN 一条线路；iar=0/ive=0/hevc=0 关掉自适应降码率、只取 H.264；登录态失败自动退回匿名；新增扫码登录（loginFlow 网页扫码）",
     "1.2.0：加登录解锁原画：取流请求带 authMode=platform_cookie，宿主有登录态时注入斗鱼 Cookie，原画不再被降级；未登录时走匿名（最高蓝光4M）。新增 setCredential / clearCredential / validateCredential（用一次真实取流探测登录态）",
     "1.1.0：播放改用订阅（CatPaw）验证的取流方式：getEncryption 加密挑战 + md5 链签名 + getH5PlayV1；去掉 eval 远端签名脚本的做法；按服务端实际下发的 rate 认领档位不变",
     "1.0.2：修复清晰度选择不生效——请求参数 iar/ive 触发服务端自适应降码率，导致所有档位都拿到同一路 900k 流；同时按服务端实际下发的 rate 认领档位，不再谎报",
@@ -19,7 +20,10 @@
     "1.0.0：初始版本：分类、房间列表、搜索、播放、弹幕"
   ],
   "auth": {
-    "required": false
+    "required": false,
+    "credentialKinds": [
+      "cookie"
+    ]
   },
   "hostBehavior": {
     "favoriteIdentityKey": "roomId",
@@ -50,5 +54,26 @@
     "liveState": "available",
     "shareResolve": "available",
     "danmaku": "available"
+  },
+  "capabilityDetails": {
+    "playback": {
+      "status": "available",
+      "auth": "enhances",
+      "reason": "扫码登录斗鱼后解锁原画 1080P60 / 2K，匿名最高蓝光4M"
+    }
+  },
+  "loginFlow": {
+    "kind": "webview",
+    "loginURL": "https://passport.douyu.com/index/login?type=login&client_id=1",
+    "cookieDomains": [
+      ".douyu.com"
+    ],
+    "authSignalCookies": [
+      "acf_auth",
+      "acf_uid"
+    ],
+    "successURLKeyword": "douyu.com",
+    "requiredCookieHint": "扫码登录斗鱼，用于解锁原画（需包含 acf_auth / acf_uid）",
+    "websiteHost": "www.douyu.com"
   }
 }

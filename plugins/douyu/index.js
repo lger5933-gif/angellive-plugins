@@ -1,19 +1,19 @@
-// AngelLive 斗鱼直播插件 v1.2.0
-// 播放取流参考订阅源 CatPaw 包（王二小放牛娃，index.js.md5）里的斗鱼实现
-// （逐行核对过源码，见 README 的机制说明）；分类/列表/搜索/详情/弹幕结构
-// 沿用 MoYuM/angellive-plugins 的斗鱼插件（Host.http.request / Host.raise /
-// globalThis.LiveParsePlugin / preloadScripts / dist/<id>-<version>.zip + plugins.json 索引）。
+// AngelLive 斗鱼直播插件 v2.0.0
+// 播放取流参考订阅源 CatPaw 包（王二小放牛娃，index.js.md5）里的斗鱼实现（getEncryption +
+// md5 链签名 + getH5PlayV1）；分类/列表/搜索/详情/弹幕结构沿用 MoYuM/angellive-plugins。
 //
-// 登录（v1.2.0）：斗鱼原画（1080P60 / 原画2K90）只对登录账号开放，匿名请求会被
-// 服务器静默降级到蓝光4M（2026-12-10 实测：三个直播间要原画都只给 4000kbps）。
-// 本插件用 AngelLive 的凭证机制解锁原画：
-// - 宿主（App）在设置里提供斗鱼登录入口（按插件 ID 打开斗鱼登录页），登录后
-//   Cookie 存在宿主钥匙串 vault 里，插件侧永远看不到 Cookie 明文。
-// - 取流请求（getH5PlayV1）带 authMode:"platform_cookie"，宿主在有登录态时把
-//   Cookie 注入请求头；未登录时不注入，走匿名（最高蓝光4M），不报错。
-// - setCredential / clearCredential / validateCredential 由宿主调用，照抖音
-//   插件（MoYuM 1.0.0）的同名接口实现。validateCredential 用一次真实取流探测：
-//   取推荐列表第一个直播间要原画，实际 rate 回 0 即登录有效，回 4 即未生效。
+// v2.0.0 重点（画质 + 稳定性，前提是登录）：
+// - 登录解锁原画：斗鱼原画（1080P60 / 2K）只对登录账号开放，匿名会被静默降到蓝光4M。
+//   取流请求带 authMode:"platform_cookie"，宿主有登录态时注入斗鱼 Cookie；并且登录后用
+//   Cookie 里的 dy_did 作为取流 did（与登录设备一致，避免「签名与设备不匹配」被降级）。
+//   登录态请求报错时自动退回匿名，保证出流。
+// - 稳定：斗鱼流地址里的 token 有时效，旧版开播前把所有档位逐个签好，放久了 / 播放器断线重连
+//   就 403（「没有访问资源的许可」）。现在只签当前要播的一档，所有档位与线路都标
+//   refreshOnSelect，切换或宿主自动重连时现签现播。
+// - 多线路：cdnsWithName 每个 CDN 一条线路（主线路优先，scdn 放最后）。
+// - iar=0 / ive=0 / hevc=0：关掉服务端自适应降码率；只要 H.264（斗鱼 H.265 FLV 用非标准
+//   codec id，部分播放器解不了，这是另一类「能出画但不稳定」的来源）。
+// - 扫码登录：manifest 声明 loginFlow（passport.douyu.com 网页扫码），宿主扫码后保存 Cookie。
 
 (function () {
   var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
@@ -223,30 +223,45 @@
     };
   }
 
-  // ───────────────────────── 播放地址（签名核心，v1.1.0：订阅 CatPaw 方式） ─────────────────────────
-  // 订阅包里的斗鱼取流办法（逐行核对过源码，见 README 的机制说明）：
-  // 1. 加密挑战：GET https://www.douyu.com/wgapi/livenc/liveweb/websec/getEncryption?did=<随机 32 位 hex>
-  //    回 {key, rand_str, enc_data, enc_time}。
-  // 2. md5 链签名：l = rand_str；重复 enc_time 次 l = md5(l + key)；
-  //    tt = 当前 unix 秒；auth = md5(l + key + roomId + tt)。
-  // 3. 取流：POST https://www.douyu.com/lapi/live/getH5PlayV1/<roomId>，
-  //    form: enc_data, tt, did, auth, hevc=1, fa=0, ive=0, rate, cdn。
-  //    回 data.rtmp_url + data.rtmp_live（拼成最终 URL）、cdnsWithName、multirates。
-  // 注意：订阅包在 CatPaw 里对 .flv 走它自己的服务端代理（/spider/douyu/3/proxy/flv），
-  // 插件里没有这个代理，直接返回直连 URL；斗鱼 FLV 在 App 内实测不卡。
-  // v1.0.2 的做法（homeH5Enc 下发 JS 再 eval 算签 + getH5Play）已废弃：
-  // eval 远端脚本风险高，且 getH5PlayV1 是订阅正在用的办法。
+  // ───────────────────────── 登录态 ─────────────────────────
 
-  // CatPaw 的 did：启动时生成一个随机 UUID（去横线），全程共用。
-  var DEVICE_ID = randomHex(32);
+  function cookieHeader() {
+    try { return String(Host.session.getCookieHeader("douyu") || ""); } catch (e) { return ""; }
+  }
+
+  function hasLogin() {
+    var c = cookieHeader();
+    return /(^|;\s*)acf_auth=[^;]+/.test(c) || /(^|;\s*)acf_uid=[^;]+/.test(c);
+  }
+
+  function cookieValue(name) {
+    var m = new RegExp("(?:^|;\\s*)" + name + "=([^;]*)").exec(cookieHeader());
+    return m ? m[1] : "";
+  }
+
+  // ───────────────────────── 播放地址（v2.0.0：按需签名） ─────────────────────────
+  // 1. 加密挑战：GET /wgapi/livenc/liveweb/websec/getEncryption?did=<did> → {key, rand_str, enc_data, enc_time}
+  // 2. md5 链：l = rand_str；重复 enc_time 次 l = md5(l + key)；auth = md5(l + key + roomId + tt)
+  // 3. 取流：POST /lapi/live/getH5PlayV1/<roomId>，form: enc_data, tt, did, auth, cdn, rate, hevc, fa, ive, iar
+  //    回 data.rtmp_url + data.rtmp_live、data.rtmp_cdn、data.rate、cdnsWithName、multirates
+
+  var ANON_DEVICE_ID = randomHex(32);
+
+  function deviceId(loggedIn) {
+    if (loggedIn) {
+      var did = cookieValue("dy_did") || cookieValue("acf_did");
+      if (/^[0-9a-f]{32}$/i.test(did)) return did;
+    }
+    return ANON_DEVICE_ID;
+  }
 
   function md5hex(str) {
     return CryptoJS.MD5(str).toString();
   }
 
-  async function fetchEncryption() {
+  async function fetchEncryption(did) {
     var result = await httpGetJSON(
-      "https://www.douyu.com/wgapi/livenc/liveweb/websec/getEncryption?did=" + DEVICE_ID,
+      "https://www.douyu.com/wgapi/livenc/liveweb/websec/getEncryption?did=" + did,
       { referer: "https://www.douyu.com/" }
     );
     var data = result && result.data;
@@ -268,143 +283,171 @@
     return { encData: String(enc.enc_data), tt: tt, auth: auth };
   }
 
-  async function requestPlayV1(roomId, auth, cdn, rate) {
+  async function requestPlayV1Once(roomId, cdn, rate, loggedIn) {
+    var did = deviceId(loggedIn);
+    var enc = await fetchEncryption(did);
+    var auth = buildAuth(roomId, enc);
     var body = "enc_data=" + encodeURIComponent(auth.encData) +
       "&tt=" + encodeURIComponent(auth.tt) +
-      "&did=" + encodeURIComponent(DEVICE_ID) +
+      "&did=" + encodeURIComponent(did) +
       "&auth=" + encodeURIComponent(auth.auth) +
-      "&hevc=1&fa=0&ive=0" +
-      "&rate=" + encodeURIComponent(String(rate === undefined ? -1 : rate)) +
-      "&cdn=" + encodeURIComponent(cdn || "");
+      "&cdn=" + encodeURIComponent(cdn || "") +
+      "&rate=" + encodeURIComponent(String(rate)) +
+      "&hevc=0&fa=0&ive=0&iar=0&ver=Douyu_new";
     return httpPostForm(
       "https://www.douyu.com/lapi/live/getH5PlayV1/" + roomId,
       body,
-      { referer: "https://www.douyu.com/" + roomId },
-      "platform_cookie"
+      { referer: "https://www.douyu.com/" + roomId, origin: "https://www.douyu.com" },
+      loggedIn ? "platform_cookie" : null
     );
+  }
+
+  // 斗鱼 error：0 成功；-5 / 102 / 104 等表示未开播或房间问题；签名类错误换一次挑战重试。
+  async function requestPlay(roomId, cdn, rate) {
+    var tries = hasLogin() ? [true, false] : [false];
+    var last = null;
+    for (var t = 0; t < tries.length; t++) {
+      for (var attempt = 0; attempt < 2; attempt++) {
+        var resp;
+        try {
+          resp = await requestPlayV1Once(roomId, cdn, rate, tries[t]);
+        } catch (e) {
+          last = e;
+          continue;
+        }
+        if (resp && resp.error === 0 && resp.data && resp.data.rtmp_url && resp.data.rtmp_live) {
+          return { data: resp.data, loggedIn: tries[t] };
+        }
+        last = resp;
+        var err = resp ? Number(resp.error) : NaN;
+        if (err === -5 || err === 102 || err === 104 || err === -4) {
+          Host.raise("NOT_LIVE", (resp && resp.msg) || "主播未开播");
+        }
+      }
+    }
+    if (last && last.message) throw last;
+    Host.raise("UPSTREAM", "获取播放地址失败 error=" + (last ? last.error : "?") + " " + ((last && last.msg) || ""));
+  }
+
+  function joinStreamURL(data) {
+    return String(data.rtmp_url).replace(/\/+$/, "") + "/" + String(data.rtmp_live).replace(/^\/+/, "");
   }
 
   async function getPlayback(payload) {
     var roomId = String(payload.roomId || "");
-    var enc = await fetchEncryption();
-    var auth = buildAuth(roomId, enc);
-    var first = await requestPlayV1(roomId, auth, "", -1);
-    if (first.error !== 0 || !first.data) {
-      Host.raise("UPSTREAM", "获取播放地址失败 error=" + first.error + " " + (first.msg || ""));
-    }
+    if (!roomId) Host.raise("INVALID_ARGS", "房间号为空");
+    var wantCdn = String(payload.cdn || "");
+    var wantRate = payload.rate !== undefined && payload.rate !== null && payload.rate !== ""
+      ? Number(payload.rate)
+      : (payload.qn !== undefined && payload.qn !== null && payload.qn !== "" ? Number(payload.qn) : 0);
+    if (!isFinite(wantRate)) wantRate = 0;
 
-    var cdns = [];
-    var cdnsWithName = first.data.cdnsWithName || [];
-    for (var i = 0; i < cdnsWithName.length; i++) {
-      cdns.push(String(cdnsWithName[i].cdn));
-    }
-    // scdn 开头的线路优先级放最后（历史经验：这类线路稳定性较差）
+    var res = await requestPlay(roomId, wantCdn, wantRate);
+    var data = res.data;
+    var loggedIn = res.loggedIn;
+    var streamUrl = joinStreamURL(data);
+    var isHls = /\.m3u8(\?|$)/i.test(streamUrl);
+    var actualRate = data.rate !== undefined && data.rate !== null ? Number(data.rate) : wantRate;
+    var actualCdn = String(data.rtmp_cdn || wantCdn || "");
+
+    var multirates = (data.multirates || []).slice();
+    if (multirates.length === 0) multirates = [{ name: "默认", rate: actualRate }];
+    var nameOf = function (rate) {
+      for (var k = 0; k < multirates.length; k++) if (Number(multirates[k].rate) === rate) return String(multirates[k].name || "");
+      return "清晰度 " + rate;
+    };
+
+    // 线路：cdnsWithName；当前真正签到的 CDN 放第一位，scdn 放最后
+    var cdns = (data.cdnsWithName || []).map(function (c) {
+      return { cdn: String(c.cdn || ""), name: String(c.name || c.cdn || "") };
+    }).filter(function (c) { return !!c.cdn; });
+    if (cdns.length === 0) cdns = [{ cdn: actualCdn, name: "主线路" }];
     cdns.sort(function (a, b) {
-      var aScdn = a.indexOf("scdn") === 0;
-      var bScdn = b.indexOf("scdn") === 0;
-      if (aScdn && !bScdn) return 1;
-      if (!aScdn && bScdn) return -1;
+      if (a.cdn === actualCdn && b.cdn !== actualCdn) return -1;
+      if (b.cdn === actualCdn && a.cdn !== actualCdn) return 1;
+      var aS = a.cdn.indexOf("scdn") === 0, bS = b.cdn.indexOf("scdn") === 0;
+      if (aS && !bS) return 1;
+      if (!aS && bS) return -1;
       return 0;
     });
-    if (cdns.length === 0) cdns.push("");
 
-    var multirates = first.data.multirates || [];
-    var qualities = [];
-    var claimedRates = {};
+    // 档位：当前真正签到的放第一个，其余按 multirates 原顺序（原画在前）
+    var rates = [actualRate];
     for (var q = 0; q < multirates.length; q++) {
-      var rate = multirates[q].rate;
-      var resp;
-      try {
-        resp = await requestPlayV1(roomId, auth, cdns[0], rate);
-      } catch (e) {
-        continue;
-      }
-      if (resp.error !== 0 || !resp.data || !resp.data.rtmp_url || !resp.data.rtmp_live) continue;
-
-      // 以服务端实际下发的 rate 为准认领档位：斗鱼在限流/降级时会静默改档，
-      // 照请求值贴标签会让用户选了原画却在看高清。同一真实档位只保留一条。
-      var actualRate = resp.data.rate;
-      if (actualRate === undefined || actualRate === null) actualRate = rate;
-      if (claimedRates[actualRate]) continue;
-      claimedRates[actualRate] = true;
-
-      var actualName = String(multirates[q].name || "");
-      for (var k = 0; k < multirates.length; k++) {
-        if (multirates[k].rate === actualRate) {
-          actualName = String(multirates[k].name || actualName);
-          break;
-        }
-      }
-
-      var url = String(resp.data.rtmp_url).replace(/\/+$/, "") + "/" +
-        String(resp.data.rtmp_live).replace(/^\/+/, "");
-      var isHls = /\.m3u8(\?|$)/i.test(url);
-      qualities.push({
-        roomId: roomId,
-        title: actualName,
-        qn: actualRate,
-        url: url,
-        liveCodeType: isHls ? "hls" : "flv",
-        liveType: "douyu",
-        userAgent: UA,
-        headers: { referer: "https://www.douyu.com/" + roomId },
-        playbackHints: {
-          streamFormat: isHls ? "hls" : "flv",
-          latencyMode: "standard",
-          isLive: true
-        }
-      });
-    }
-    if (qualities.length === 0) {
-      Host.raise("UPSTREAM", "未获取到任何可用播放地址（房间可能已下播）");
+      var r = Number(multirates[q].rate);
+      if (rates.indexOf(r) < 0) rates.push(r);
     }
 
-    return [{
-      cdn: cdns[0],
-      displayName: "斗鱼",
-      qualitys: qualities
-    }];
+    var routes = cdns.map(function (c) {
+      return {
+        cdn: c.cdn,
+        displayName: c.name + (loggedIn ? "" : " · 未登录"),
+        requestContext: { cdn: c.cdn },
+        qualitys: rates.map(function (rate) {
+          var title = nameOf(rate);
+          // 斗鱼 rate：0=原画最高，其余数字越大越清晰（4 蓝光 > 3 超清 > 2 高清）；
+          // 比实际签到的档位更高、却被降级的档位如实标注
+          var higher = rate === 0 ? actualRate !== 0 : (actualRate !== 0 && rate > actualRate);
+          if (higher && rate === wantRate) title += loggedIn ? "（暂不可用）" : "（需登录）";
+          else if (higher && !loggedIn) title += "（需登录）";
+          return {
+            roomId: roomId,
+            title: title,
+            qn: rate,
+            url: streamUrl,
+            liveCodeType: isHls ? "hls" : "flv",
+            liveType: "douyu",
+            userAgent: UA,
+            headers: { referer: "https://www.douyu.com/", origin: "https://www.douyu.com" },
+            requestContext: { rate: String(rate), cdn: c.cdn },
+            playbackHints: {
+              streamFormat: isHls ? "hls" : "flv",
+              latencyMode: "standard",
+              isLive: true,
+              selectionBehavior: "refreshOnSelect"
+            }
+          };
+        })
+      };
+    });
+    return routes;
   }
 
   // ───────────────────────── 凭证（登录解锁原画） ─────────────────────────
 
-  // Cookie 本身由宿主保存并在 authMode=platform_cookie 的请求里注入，插件侧无需持有。
-  // 宿主在用户登录/登出时调用这两个接口；插件只返回状态，不读写 Cookie。
+  // Cookie 由宿主保存并在 authMode=platform_cookie 的请求里注入，插件侧不持有。
   function setCredential(payload) {
     var cookie = String((payload && (payload.credential || payload.cookie)) || "").trim();
-    return { ok: true, status: { state: cookie ? "unknown" : "missing" } };
+    return { ok: true, status: { state: cookie || hasLogin() ? "unknown" : "missing" } };
   }
 
   function clearCredential() {
     return { ok: true };
   }
 
-  // 用一次真实取流探测登录态：取推荐列表第一个直播间，要原画（rate=0），
-  // 实际 rate 回 0 即登录有效、原画已解锁；回 4（蓝光4M）即登录未生效或已失效。
+  // 用一次真实取流探测：取推荐第一个直播间要原画（rate=0），实际 rate 回 0 即原画已解锁。
   async function validateCredential(payload) {
-    var cookie = String((payload && (payload.credential || payload.cookie)) || "").trim();
-    if (!/(^|;\s*)acf_uid=/.test(cookie) && !/(^|;\s*)acf_auth=/.test(cookie)) {
-      return { state: "invalid", message: "Cookie 缺少斗鱼登录字段（acf_uid / acf_auth）" };
+    if (!hasLogin()) {
+      var raw = String((payload && (payload.credential || payload.cookie)) || "");
+      if (!/(^|;\s*)acf_(uid|auth)=/.test(raw)) {
+        return { state: "invalid", message: "Cookie 缺少斗鱼登录字段（acf_uid / acf_auth），请重新扫码" };
+      }
     }
     try {
-      var rooms = await getRooms({ categoryId: RECOMMEND_ID, page: 1 });
+      var rooms = await getRooms({ id: RECOMMEND_ID, page: 1 });
       var live = null;
       for (var i = 0; i < rooms.length; i++) {
         if (rooms[i] && rooms[i].roomId) { live = rooms[i]; break; }
       }
-      if (!live) {
-        return { state: "unknown", message: "暂无直播间可用于验证登录态" };
+      if (!live) return { state: "unknown", message: "暂无直播间可用于验证登录态" };
+      var resp = await requestPlayV1Once(String(live.roomId), "", 0, true);
+      if (!resp || resp.error !== 0 || !resp.data) {
+        return { state: "unknown", message: "斗鱼返回 error=" + (resp ? resp.error : "?") };
       }
-      var enc = await fetchEncryption();
-      var auth = buildAuth(String(live.roomId), enc);
-      var resp = await requestPlayV1(String(live.roomId), auth, "", 0);
-      if (resp.error !== 0 || !resp.data) {
-        return { state: "unknown", message: "斗鱼返回 error=" + resp.error };
+      if (Number(resp.data.rate) === 0) {
+        return { state: "valid", message: "登录有效，原画已解锁" };
       }
-      if (resp.data.rate === 0) {
-        return { state: "valid", message: "原画已解锁" };
-      }
-      return { state: "expired", message: "登录未生效：原画被降级到 rate=" + resp.data.rate + "，请重新登录" };
+      return { state: "expired", message: "登录未生效：原画被降级到 rate=" + resp.data.rate + "，请重新扫码登录" };
     } catch (e) {
       return { state: "unknown", message: String(e && e.message ? e.message : e) };
     }
