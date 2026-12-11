@@ -935,6 +935,25 @@
     return rates;
   }
 
+  // v2.1.0：App 端 profileRoom 最高只下发蓝光 8M，网页端 vMultiStreamInfo 才有 2K / 蓝光 20M 等更高档。
+  // 这里取出网页端比 profileRoom 多出来的档位（跳过 HDR），后面逐档探测通过才对外暴露。
+  async function fetchWebExtraRates(rid, baseRates) {
+    var html = await httpGet("https://www.huya.com/" + rid, { "user-agent": UA });
+    var arr = extractJsonArray(html, "vMultiStreamInfo") || [];
+    var have = {};
+    baseRates.forEach(function (r) { have[r.bitRate] = true; });
+    var extras = [];
+    arr.forEach(function (br) {
+      var name = String(br.sDisplayName || "");
+      var rate = Number(br.iBitRate || 0);
+      if (!name || name.indexOf("HDR") >= 0 || have[rate]) return;
+      have[rate] = true;
+      // iCodecType=1 的档位（如 2K）是 HEVC：先试 codec=265，再试 264
+      extras.push({ name: name, bitRate: rate, codecs: Number(br.iCodecType) === 1 ? [265, 264] : [264] });
+    });
+    return extras;
+  }
+
   function flvQuality(rid, rate, url) {
     return {
       roomId: rid,
@@ -1045,6 +1064,33 @@
         qualitys: rates.map(function (rate) { return flvQuality(rid, rate, v.url); })
       };
     });
+
+    // 3.5 补上网页端才有的更高档（2K / 蓝光 20M 等）：每路逐档探测，真能拉到 FLV 才加；
+    //     宿主不支持探测、或网页端取不到时跳过，行为与 2.0.0 一致。
+    if (canProbe() && routes.length) {
+      var extraRates = [];
+      try { extraRates = await fetchWebExtraRates(rid, rates); } catch (e) { extraRates = []; }
+      if (extraRates.length) {
+        await Promise.all(routes.map(async function (route, ri) {
+          var base = byCdn[order[ri]].url;
+          var found = await Promise.all(extraRates.map(async function (rate) {
+            for (var k = 0; k < rate.codecs.length; k++) {
+              var u = base.replace("codec=264", "codec=" + rate.codecs[k]);
+              var test = flvQuality(rid, rate, u).url;
+              if (await probeFlv(test, headers)) {
+                var q = flvQuality(rid, rate, u);
+                return q;
+              }
+            }
+            return null;
+          }));
+          var added = found.filter(function (q) { return q; });
+          added.sort(function (a, b) { return b.qn - a.qn; });
+          // 更高档放最前面，默认就是最高画质
+          route.qualitys = added.concat(route.qualitys);
+        }));
+      }
+    }
 
     // 4. FLV 全部不通时，退回旧版 HLS 方案（其内部已做列表校验）
     if (!routes.length || !canProbe()) {

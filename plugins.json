@@ -54,11 +54,11 @@
       "platformDescription": "虎牙直播（自建插件 v2：WUP 实时 CDN Token + 端侧探测只返回能播的线路，FLV 直连）",
       "platformName": "虎牙直播",
       "pluginId": "huya",
-      "sha256": "2189d3e0ee0239e5c611334e3293fd27cfe9866b5b30ec241f8c6f756e9a7816",
-      "version": "2.0.0",
+      "sha256": "9a291e4df2b5dd6d0c353a0033eda6c0a7a0d0636f22f8897050de89ff84e443",
+      "version": "2.1.0",
       "zipURLs": [
-        "https://ghfast.top/https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/huya-2.0.0.zip",
-        "https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/huya-2.0.0.zip"
+        "https://ghfast.top/https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/huya-2.1.0.zip",
+        "https://raw.githubusercontent.com/lger5933-gif/angellive-plugins/main/dist/huya-2.1.0.zip"
       ]
     },
     {
@@ -73,6 +73,7 @@
       "platformName": "斗鱼直播",
       "platformDescription": "斗鱼直播（自建插件 v2；扫码登录后解锁原画 1080P60/2K，多 CDN 线路，过期地址自动重签）",
       "changelog": [
+        "2.1.0：补齐更高画质：App 端 profileRoom 最高只下发蓝光 8M，现在额外读取网页端 vMultiStreamInfo（2K / 蓝光 20M 等，跳过 HDR），每路逐档用宿主 Host.http.probe 探测，确认真能拉到 FLV 才加入清晰度列表（HEVC 档先试 codec=265 再试 264），最高档排在最前",
         "2.0.0：登录真正生效（配合宿主修复 platform_cookie 注入），登录后用 Cookie 里的 dy_did 取流；只签当前档位 + refreshOnSelect，修复 token 过期 / 重连 403「没有访问资源的许可」；cdnsWithName 每个 CDN 一条线路；iar=0/ive=0/hevc=0 关掉自适应降码率、只取 H.264；登录态失败自动退回匿名；新增扫码登录（loginFlow 网页扫码）",
         "1.2.0：加登录解锁原画：取流请求带 authMode=platform_cookie，宿主有登录态时注入斗鱼 Cookie，原画不再被降级；未登录时走匿名（最高蓝光4M）。新增 setCredential / clearCredential / validateCredential（用一次真实取流探测登录态）",
         "1.1.0：播放改用订阅（CatPaw）验证的取流方式：getEncryption 加密挑战 + md5 链签名 + getH5PlayV1；去掉 eval 远端签名脚本的做法；按服务端实际下发的 rate 认领档位不变",

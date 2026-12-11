@@ -20,7 +20,7 @@
 | bilibili | 2.0.0 | 原画 / 蓝光 / 4K（随直播间） | 超清 720P | `3d667c61a75337c4908ad8bba7b5492bc2813024238e459ef4f7e9f9c26f2ae6` |
 | douyu | 2.0.0 | 原画 1080P60 / 2K | 蓝光4M | `1707e0113abba149b9de99b5f2c757feb9b6f945fa460e19ef792a482c3c9961` |
 | douyin | 1.1.0 | 全画质 + 搜索 + 登录态取流 | 全画质（无搜索） | `37aeaf67be3f896f77f1347e40daa605482bad8d8478e9f0d89a0021ff5998e3` |
-| huya | 2.0.0 | 同左（虎牙不需要登录） | WUP 实时 Token + 端侧探测，只给能播的 FLV 线路 | `2189d3e0ee0239e5c611334e3293fd27cfe9866b5b30ec241f8c6f756e9a7816` |
+| huya | 2.1.0 | 同左（虎牙不需要登录） | WUP 实时 Token + 端侧探测，只给能播的 FLV 线路 | `9a291e4df2b5dd6d0c353a0033eda6c0a7a0d0636f22f8897050de89ff84e443` |
 
 ### 虎牙 v2.0.0（2026-12-11）
 
@@ -88,7 +88,7 @@ https://ghfast.top/https://raw.githubusercontent.com/lger5933-gif/angellive-plug
 - `plugins/bilibili/` — B 站插件源码（`manifest.json` + `index.js` + `md5.js` + `pako_inflate.min.js`）
 - `plugins/huya/` — 虎牙插件源码（`manifest.json` + `index.js` + `md5.js`；v1.3.0 起恢复 md5 preload，用于 fm 签名）
 - `plugins/douyu/` — 斗鱼插件源码（`manifest.json` + `index.js` + `cryptojs.js`；v1.1.0 起按订阅办法重写播放；v1.2.0 加登录解锁原画）
-- `dist/bilibili-1.0.0.zip`、`dist/huya-1.3.3.zip`、`dist/douyu-1.2.0.zip`、`dist/douyin-1.0.0.zip` — 打包产物，索引里的 zipURL 指向这里
+- `dist/bilibili-1.0.0.zip`、`dist/huya-2.1.0.zip`、`dist/douyu-1.2.0.zip`、`dist/douyin-1.0.0.zip` — 打包产物，索引里的 zipURL 指向这里
 - `scripts/verify-plugins.mjs` — 端到端验证脚本（mock Host，跑真实接口）
 
 ## 功能对照
@@ -122,7 +122,7 @@ zipURL 已是真实地址（ghfast 镜像 + raw 直连各一条）。在 AngelLi
 
 ```bash
 cd plugins/bilibili && zip -q -X ../../dist/bilibili-1.0.0.zip manifest.json index.js md5.js pako_inflate.min.js
-cd ../huya && zip -q -X ../../dist/huya-1.3.3.zip manifest.json index.js md5.js
+cd ../huya && zip -q -X ../../dist/huya-2.1.0.zip manifest.json index.js md5.js
 cd ../douyu && zip -q -X ../../dist/douyu-1.1.0.zip manifest.json index.js cryptojs.js
 cd ../.. && sha256sum dist/*.zip   # 把结果填回 plugins.json 对应插件的 sha256 字段
 ```
@@ -132,7 +132,7 @@ cd ../.. && sha256sum dist/*.zip   # 把结果填回 plugins.json 对应插件�
 | 文件 | sha256 |
 | --- | --- |
 | `dist/bilibili-1.0.0.zip` | `63cd57ce1c06753e913c5dd1765b1c806ef89fae7fe6c05907b879e9455ed800` |
-| `dist/huya-1.3.3.zip` | `d36218ba4d3b9f2878b95f842d1fa7a9ca5fe92454e5372a3735a5de315460c6` |
+| `dist/huya-2.1.0.zip` | `d36218ba4d3b9f2878b95f842d1fa7a9ca5fe92454e5372a3735a5de315460c6` |
 | `dist/douyu-1.1.0.zip` | `17e05a0d8c0dc0993b1ccdd1699919560966405cf7397cc86bf91882d15f479b` |
 | `dist/douyin-1.0.0.zip` | `4a02208a37e4958404827c418d690ff64e5e71acf3e7d989435bc89917977c21` |
 
