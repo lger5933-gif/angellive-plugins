@@ -1,4 +1,4 @@
-// AngelLive 虎牙直播插件 v2.0.0（取流见 getPlayback 上方 v2.0.0 说明；旧方案保留为 getPlaybackLegacy 兜底）
+// AngelLive 虎牙直播插件 v2.1.1（取流见 getPlayback 上方 v2.0.0 说明；旧方案保留为 getPlaybackLegacy 兜底）
 // 参考: 订阅源 CatPaw 包（王二小放牛娃，index.js.md5）里的虎牙直播实现
 // （逐行核对过源码，见 README 的机制说明），结合 MoYuM/angellive-plugins 的插件结构。
 //
@@ -504,7 +504,10 @@
     // 注意：蓝光 30M（ratio=0，源画质 2K）必须整个省略 ratio 参数，带 &ratio=0 会 404；
     // 其余档位照常带 &ratio=<iBitRate>。2026-12-10 晚实测：不带 ratio 的蓝光 30M
     // HLS 分片为 2560x1440、60/60 真 60fps；带 &ratio=0 则播放列表 404。
-    if (webStreamCache[roomId]) return webStreamCache[roomId];
+    // v2.1.1：网页端 anticode（wsTime/wsSecret）有时效，不能跨次取流缓存，
+    // 否则重签/重连/再次进房拿到的是过期地址 → CDN 403 →「没有访问资源的许可」。
+    var hit = webStreamCache[roomId];
+    if (hit && Date.now() - hit.at < 20000) return hit.result;
     var html = await httpGet("https://www.huya.com/" + roomId, { "user-agent": UA });
     var streamList = extractJsonArray(html, "gameStreamInfoList");
     var bitRates = extractJsonArray(html, "vMultiStreamInfo") || [];
@@ -522,15 +525,24 @@
           if (!wanted[rate]) continue;
           var url = hlsBase + s.sStreamName + ".m3u8?" + s.sFlvAntiCode;
           if (rate !== 0) url += "&ratio=" + rate;
-          qualities.push(makeQuality(roomId, wanted[rate], rate, url, "hls"));
+          var wq = makeQuality(roomId, wanted[rate], rate, url, "hls");
+          // 网页端流按 Chrome UA 校验，播放也必须用同一个 UA（HYSDK UA 会被网页端 CDN 拒）
+          wq.userAgent = UA;
+          wq.headers = { "User-Agent": UA, "Referer": "https://www.huya.com/" };
+          // 切换清晰度时让宿主现签，避免用开播时的旧签名
+          wq.playbackHints = wq.playbackHints || {};
+          wq.playbackHints.selectionBehavior = "refreshOnSelect";
+          qualities.push(wq);
         }
+        var qorder = { 0: 0, 20000: 1, 8000: 2 };
+        qualities.sort(function (a, b) { return qorder[a.qn] - qorder[b.qn]; });
         if (qualities.length) {
           result = { cdn: "HLS-WEB", displayName: "虎牙·HLS·网页端", qualitys: qualities };
         }
         break;
       }
     }
-    webStreamCache[roomId] = result;
+    webStreamCache[roomId] = { result: result, at: Date.now() };
     return result;
   }
 
@@ -979,6 +991,17 @@
     var baseList = (data.stream && data.stream.baseSteamInfoList) || [];
     var rates = playbackRates(data);
 
+    // v2.1.1：蓝光 30M（2K 源画质）只在网页端 HLS 流里有。每次都现取一次网页端线路，
+    // 校验 30M 播放列表能拉到就放在最前面。
+    delete webStreamCache[rid];
+    var webRoute = null;
+    try {
+      var wg = await fetchWebTxHls(rid);
+      if (wg && wg.qualitys && wg.qualitys.length && await playlistOk(wg.qualitys[0].url)) {
+        webRoute = wg;
+      }
+    } catch (e) { /* 网页端不可用，只出 FLV */ }
+
     // 1. 组候选：每个 CDN × uid 方案
     var candidates = [];
     for (var b = 0; b < baseList.length; b++) {
@@ -1092,8 +1115,10 @@
       }
     }
 
+    if (webRoute) routes.unshift(webRoute);
+
     // 4. FLV 全部不通时，退回旧版 HLS 方案（其内部已做列表校验）
-    if (!routes.length || !canProbe()) {
+    if (!routes.length || (!canProbe() && !webRoute)) {
       try {
         var legacy = await getPlaybackLegacy(payload);
         legacy.forEach(function (g) {
