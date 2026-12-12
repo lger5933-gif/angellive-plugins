@@ -14,6 +14,7 @@
     "shareResolve": "available"
   },
   "changelog": [
+    "2.3.1：修复弹幕按固定周期断开（iOS「协议错误」）：除 iCmdType=20 空心跳外，同时发送 onlineui.OnUserHeartBeat 在线心跳（WupReq，带房间 tid/sid/主播 uid），进房即发一次，之后每 25 秒一次",
     "2.3.0：网页端画质改为按页面真实档位全部列出（如 2K / 蓝光10M / 蓝光4M，跳过 HDR），从高到低排序，默认最高档；修复旧版写死只认 0/20000/8000 三档导致 2K 等高档被丢、名称错标「蓝光30M」；逐档校验播放列表，只丢真拉不到的档位（旧版第一档失败整条网页端线路都丢，只剩蓝光 8M FLV），失败档位标「（检测失败）」放最后；网页端优先 TX，没有 TX 时用 HS/AL",
     "2.2.0：新增实时弹幕：wss://cdnws.api.huya.com Tars 协议，进房同时发 WSUserInfo（iCmdType=1）与 WSRegisterGroupReq（iCmdType=16，live:/chat:<主播uid>），30 秒心跳；解析 iCmdType=7 / 22 推送里 uri=1400 的 MessageNotice（昵称、内容、颜色）；base64 改为纯 JS 实现，不再依赖沙盒里不一定存在的 atob/btoa",
     "2.1.1：蓝光30M 回归——每次取流现取网页端 TX HLS（蓝光30M/20M/8M），校验通过后排在 FLV 线路前；网页端签名缓存最多 20 秒，修复重进/重连拿到过期地址导致的 403「没有访问资源的许可」；网页端线路改用 Chrome UA + Referer 播放，切换清晰度现签（refreshOnSelect）",
@@ -57,5 +58,5 @@
       "虎牙"
     ]
   },
-  "version": "2.3.0"
+  "version": "2.3.1"
 }

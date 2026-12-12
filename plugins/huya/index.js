@@ -1,4 +1,4 @@
-// AngelLive 虎牙直播插件 v2.3.0（v2.2.0 新增实时弹幕；v2.3.0 网页端全部画质档位）（取流见 getPlayback 上方 v2.0.0 说明；旧方案保留为 getPlaybackLegacy 兜底）
+// AngelLive 虎牙直播插件 v2.3.1（v2.2.0 实时弹幕；v2.3.0 网页端全部画质；v2.3.1 弹幕在线心跳）（取流见 getPlayback 上方 v2.0.0 说明；旧方案保留为 getPlaybackLegacy 兜底）
 // 参考: 订阅源 CatPaw 包（王二小放牛娃，index.js.md5）里的虎牙直播实现
 // （逐行核对过源码，见 README 的机制说明），结合 MoYuM/angellive-plugins 的插件结构。
 //
@@ -1315,6 +1315,54 @@
     return wsCommand(16, r.b);
   }
 
+  // v2.3.1：虎牙在线心跳 WupReq（iCmdType=3）→ TUP3 onlineui.OnUserHeartBeat。
+  // 只发 iCmdType=20 的空心跳时，服务器会按固定周期把连接踢掉（iOS 报「协议错误」），
+  // 必须同时上报房间在线心跳（参考 real-url 虎牙弹幕实现，60 秒一次）。
+  // UserHeartBeatReq { tId:0 UserId{lUid:0,sGuid:1,sToken:2,sHuYaUA:3,sCookie:4}, lTid:1, lSid:2,
+  //   lShortTid:3, lPid:4, bWatchVideo:5, eLineType:6, iFps:7, iAttendee:8, iBandwidth:9, iLastHeartElapseTime:10 }
+  function buildUserHeartBeatPacket(session) {
+    var req = new TarsWriter();
+    req.structBegin(0);
+    req.structBegin(0);
+    req.int(0, 0); req.str(1, ""); req.str(2, ""); req.str(3, "adr_wap"); req.str(4, "");
+    req.structEnd();
+    req.int(1, Number(session.tid) || 0);
+    req.int(2, Number(session.sid) || 0);
+    req.int(3, 0);
+    req.int(4, Number(session.presenterUid) || 0);
+    req.int(5, 0);
+    req.int(6, 1);
+    req.int(7, 0);
+    req.int(8, 0);
+    req.int(9, 0);
+    req.int(10, 0);
+    req.structEnd();
+
+    var data = new TarsWriter();
+    data.mapStrBytes(0, { tReq: req.b });
+
+    var pkt = new TarsWriter();
+    pkt.int(1, 3);
+    pkt.int(2, 0);
+    pkt.int(3, 0);
+    pkt.int(4, 0);
+    pkt.str(5, "onlineui");
+    pkt.str(6, "OnUserHeartBeat");
+    pkt.bytes(7, data.b);
+    pkt.int(8, 0);
+    pkt.mapStrStr(9, {});
+    pkt.mapStrStr(10, {});
+    var total = pkt.b.length + 4;
+    var tup = [(total >>> 24) & 0xff, (total >>> 16) & 0xff, (total >>> 8) & 0xff, total & 0xff].concat(pkt.b);
+    return wsCommand(3, tup);
+  }
+
+  function heartbeatWrites(session) {
+    var writes = [{ kind: "binary", bytesBase64: DANMAKU_HEARTBEAT_B64 }];
+    if (session) writes.push({ kind: "binary", bytesBase64: bytesToB64(buildUserHeartBeatPacket(session)) });
+    return writes;
+  }
+
   function parseMessageNotice(msgBytes, out) {
     var notice = new TarsReader(msgBytes, 0).fieldsUntilEnd();
     var content = notice[3];
@@ -1401,13 +1449,13 @@
       writes: [
         { kind: "binary", bytesBase64: bytesToB64(buildJoinPacket(session)) },
         { kind: "binary", bytesBase64: bytesToB64(buildRegisterGroupPacket(session)) }
-      ],
-      timer: { mode: "heartbeat", intervalMs: 30000 }
+      ].concat(heartbeatWrites(session)),
+      timer: { mode: "heartbeat", intervalMs: 25000 }
     };
   }
 
   function onDanmakuTick(payload) {
-    return { writes: [{ kind: "binary", bytesBase64: DANMAKU_HEARTBEAT_B64 }] };
+    return { writes: heartbeatWrites(danmakuSessions[payload.connectionId]) };
   }
 
   function onDanmakuFrame(payload) {
@@ -1421,7 +1469,7 @@
 
   // ───────────────────────── 导出 ─────────────────────────
 
-  if (globalThis.__HUYA_TEST__) globalThis.__huyaInternals = { TarsWriter: TarsWriter, TarsReader: TarsReader, parseHuyaDanmakuFrame: parseHuyaDanmakuFrame, buildJoinPacket: buildJoinPacket, buildRegisterGroupPacket: buildRegisterGroupPacket, fetchWebTxHls: fetchWebTxHls, verifyWebRoute: verifyWebRoute };
+  if (globalThis.__HUYA_TEST__) globalThis.__huyaInternals = { TarsWriter: TarsWriter, TarsReader: TarsReader, parseHuyaDanmakuFrame: parseHuyaDanmakuFrame, buildJoinPacket: buildJoinPacket, buildRegisterGroupPacket: buildRegisterGroupPacket, buildUserHeartBeatPacket: buildUserHeartBeatPacket, fetchWebTxHls: fetchWebTxHls, verifyWebRoute: verifyWebRoute };
 
   globalThis.LiveParsePlugin = {
     apiVersion: 1,
