@@ -1,4 +1,4 @@
-// AngelLive 虎牙直播插件 v2.1.1（取流见 getPlayback 上方 v2.0.0 说明；旧方案保留为 getPlaybackLegacy 兜底）
+// AngelLive 虎牙直播插件 v2.2.0（v2.2.0 新增实时弹幕）（取流见 getPlayback 上方 v2.0.0 说明；旧方案保留为 getPlaybackLegacy 兜底）
 // 参考: 订阅源 CatPaw 包（王二小放牛娃，index.js.md5）里的虎牙直播实现
 // （逐行核对过源码，见 README 的机制说明），结合 MoYuM/angellive-plugins 的插件结构。
 //
@@ -39,8 +39,10 @@
 // - 搜索: search.cdn.huya.com/?m=Search&do=getSearchContent&v=4（直播间在 response["3"]）
 // - 房间详情/直播状态: m.huya.com/<roomId> 页面，解析 window.HNF_GLOBAL_INIT
 //   （tLiveInfo / tProfileInfo / tLiveStreamInfo），eLiveStatus==2 为直播中
-// - 弹幕: 虎牙弹幕走 Tars 二进制协议（wss + TUP），沙盒 JS 内无法
-//   以合理成本实现，manifest 里 danmaku 标 unavailable，相关函数为占位。
+// - 弹幕（v2.2.0 起支持）: wss://cdnws.api.huya.com，Tars 二进制 WebSocketCommand。
+//   进房发 iCmdType=1（WSUserInfo: yyid/tid/sid）+ iCmdType=16（WSRegisterGroupReq:
+//   live:<主播uid> / chat:<主播uid>），心跳 ABQdAAwsNgBM；收到 iCmdType=7（WSPushMessage）
+//   或 22（WSPushMessage_V2）里 uri=1400 的 MessageNotice 即为弹幕（参考 dart_simple_live）。
 
 (function () {
   var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -776,17 +778,50 @@
     return obj;
   };
 
+  // 纯 JS base64（v2.2.0）：JavaScriptCore 沙盒不一定提供 atob/btoa，弹幕帧每秒几十个，不能依赖它们。
+  var B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  var B64_LOOKUP = (function () {
+    var t = {};
+    for (var i = 0; i < B64_CHARS.length; i++) t[B64_CHARS.charAt(i)] = i;
+    t["-"] = 62; t["_"] = 63;
+    return t;
+  })();
+
   function b64ToBytes(b64) {
-    var bin = atob(String(b64 || ""));
-    var out = new Array(bin.length);
-    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i) & 0xff;
+    var str = String(b64 || "");
+    var out = [];
+    var buf = 0, bits = 0;
+    for (var i = 0; i < str.length; i++) {
+      var v = B64_LOOKUP[str.charAt(i)];
+      if (v === undefined) continue;
+      buf = ((buf << 6) | v) & 0xffffff;
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        out.push((buf >> bits) & 0xff);
+      }
+    }
     return out;
   }
 
   function bytesToB64(bytes) {
-    var bin = "";
-    for (var i = 0; i < bytes.length; i += 0x2000) bin += String.fromCharCode.apply(null, bytes.slice(i, i + 0x2000));
-    return btoa(bin);
+    var out = "";
+    var i = 0;
+    for (; i + 2 < bytes.length; i += 3) {
+      var n = ((bytes[i] & 0xff) << 16) | ((bytes[i + 1] & 0xff) << 8) | (bytes[i + 2] & 0xff);
+      out += B64_CHARS.charAt((n >> 18) & 63) + B64_CHARS.charAt((n >> 12) & 63) +
+        B64_CHARS.charAt((n >> 6) & 63) + B64_CHARS.charAt(n & 63);
+    }
+    var rest = bytes.length - i;
+    if (rest === 1) {
+      var n1 = (bytes[i] & 0xff) << 16;
+      out += B64_CHARS.charAt((n1 >> 18) & 63) + B64_CHARS.charAt((n1 >> 12) & 63) + "==";
+    } else if (rest === 2) {
+      var n2 = ((bytes[i] & 0xff) << 16) | ((bytes[i + 1] & 0xff) << 8);
+      out += B64_CHARS.charAt((n2 >> 18) & 63) + B64_CHARS.charAt((n2 >> 12) & 63) +
+        B64_CHARS.charAt((n2 >> 6) & 63) + "=";
+    }
+    return out;
   }
 
   function buildCdnTokenRequest(streamName) {
@@ -1148,21 +1183,212 @@
     return getRoomDetail({ roomId: match[1] });
   }
 
-  // ───────────────────────── 弹幕（暂不支持） ─────────────────────────
-  // 虎牙弹幕是 Tars 二进制协议（wss + TUP 编码），无法用沙盒 JS 以合理成本实现。
-  // manifest capabilities.danmaku 已标 unavailable；以下函数仅作占位，宿主不应调用。
+  // ───────────────────────── 弹幕（v2.2.0：Tars over WebSocket） ─────────────────────────
+  // 1. getDanmaku：取 yyid（lYyid）/ tid（lChannelId）/ sid（lSubChannelId）/ 主播 uid，
+  //    优先 mp.huya.com profileRoom，取不全时回退解析 m.huya.com 房间页。
+  // 2. onDanmakuOpen：发进房包（WSUserInfo，iCmdType=1）+ 订阅组包（WSRegisterGroupReq，iCmdType=16），
+  //    两种都发：旧通道和新通道总有一个会推弹幕。
+  // 3. onDanmakuFrame：解 WebSocketCommand；iCmdType=7 → WSPushMessage{iUri:1,sMsg:2}，
+  //    iCmdType=22 → WSPushMessage_V2{vMsgItem:1[{lUri:0,sMsg:1}]}；uri=1400 为 MessageNotice：
+  //    tUserInfo(0).sNickName(2)、sContent(3)、tBulletFormat(6).iFontColor(0)（-1 = 默认白色）。
 
-  function getDanmaku(payload) {
-    Host.raise("UNSUPPORTED", "虎牙弹幕需 Tars 协议，插件暂不支持");
+  var DANMAKU_WS_URL = "wss://cdnws.api.huya.com";
+  var DANMAKU_HEARTBEAT_B64 = "ABQdAAwsNgBM";
+  var danmakuSessions = {};
+
+  function firstNumericId(values) {
+    for (var i = 0; i < values.length; i++) {
+      var v = values[i];
+      var str = String(v === undefined || v === null ? "" : v);
+      if (/^\d+$/.test(str) && str !== "0") return str;
+    }
+    return "0";
   }
 
-  function createDanmakuSession(payload) { return { ok: false }; }
-  function onDanmakuOpen(payload) { return { ok: false }; }
-  function onDanmakuTick(payload) { return {}; }
-  function onDanmakuFrame(payload) { return {}; }
-  function destroyDanmakuSession(payload) { /* no-op */ }
+  async function fetchDanmakuIds(roomId) {
+    var ids = { roomId: roomId, yyid: "0", tid: "0", sid: "0", presenterUid: "0" };
+    try {
+      var profile = await fetchProfileRoom(roomId);
+      ids.roomId = profile.roomId;
+      delete profileCache[profile.roomId];
+      var d = profile.data || {};
+      var list = (d.stream && d.stream.baseSteamInfoList) || [];
+      var base = list[0] || {};
+      var pi = d.profileInfo || {};
+      var ld = d.liveData || {};
+      ids.yyid = firstNumericId([pi.yyid, pi.lYyid, ld.yyid, ld.lYyid]);
+      ids.tid = firstNumericId([base.lChannelId, ld.lChannelId, ld.channel]);
+      ids.sid = firstNumericId([base.lSubChannelId, ld.lSubChannelId, ld.liveChannel]);
+      ids.presenterUid = firstNumericId([base.lPresenterUid, pi.uid, ld.uid]);
+    } catch (e) {
+      // profileRoom 失败时走房间页兜底
+    }
+    if (ids.yyid === "0" || ids.tid === "0" || ids.sid === "0" || ids.presenterUid === "0") {
+      try {
+        var rid = /^\d+$/.test(ids.roomId) ? ids.roomId : await resolveNumericRoomId(ids.roomId);
+        var html = await httpGet("https://m.huya.com/" + rid, { "user-agent": MOBILE_UA });
+        var pick = function (re) { var m = html.match(re); return m ? m[1] : "0"; };
+        if (ids.yyid === "0") ids.yyid = pick(/"lYyid"\s*:\s*"?(\d+)/);
+        if (ids.tid === "0") ids.tid = pick(/"lChannelId"\s*:\s*"?(\d+)/);
+        if (ids.sid === "0") ids.sid = pick(/"lSubChannelId"\s*:\s*"?(\d+)/);
+        if (ids.presenterUid === "0") ids.presenterUid = pick(/"lPresenterUid"\s*:\s*"?(\d+)/);
+      } catch (e2) {
+        // 忽略，下面统一判断
+      }
+    }
+    if (ids.presenterUid === "0") ids.presenterUid = ids.yyid;
+    if (ids.yyid === "0") ids.yyid = ids.presenterUid;
+    if (ids.yyid === "0") {
+      Host.raise("UPSTREAM", "虎牙弹幕参数获取失败（房间可能已下播）: " + roomId);
+    }
+    return ids;
+  }
+
+  function wsCommand(cmdType, payloadBytes) {
+    var w = new TarsWriter();
+    w.int(0, cmdType);
+    w.bytes(1, payloadBytes);
+    return w.b;
+  }
+
+  // WSUserInfo { lUid:0, bAnonymous:1, sGuid:2, sToken:3, lTid:4, lSid:5, lGroupId:6, lGroupType:7 }
+  function buildJoinPacket(session) {
+    var u = new TarsWriter();
+    u.int(0, Number(session.yyid) || 0);
+    u.int(1, 1);
+    u.str(2, "");
+    u.str(3, "");
+    u.int(4, Number(session.tid) || 0);
+    u.int(5, Number(session.sid) || 0);
+    u.int(6, 0);
+    u.int(7, 0);
+    return wsCommand(1, u.b);
+  }
+
+  // WSRegisterGroupReq { vGroupId:0 vector<string>, sToken:1 }
+  function buildRegisterGroupPacket(session) {
+    var groups = [];
+    [session.presenterUid, session.yyid].forEach(function (uid) {
+      if (!uid || uid === "0") return;
+      ["live:" + uid, "chat:" + uid].forEach(function (g) {
+        if (groups.indexOf(g) < 0) groups.push(g);
+      });
+    });
+    var r = new TarsWriter();
+    r.head(0, 9);
+    r.int(0, groups.length);
+    for (var i = 0; i < groups.length; i++) r.str(0, groups[i]);
+    r.str(1, "");
+    return wsCommand(16, r.b);
+  }
+
+  function parseMessageNotice(msgBytes, out) {
+    var notice = new TarsReader(msgBytes, 0).fieldsUntilEnd();
+    var content = notice[3];
+    if (typeof content !== "string") return;
+    content = content.trim();
+    if (!content) return;
+    var user = notice[0] || {};
+    var bullet = notice[6] || {};
+    var item = { nickname: String(user[2] || ""), text: content };
+    var color = Number(bullet[0]);
+    if (color > 0) item.color = color & 0xffffff;
+    out.push(item);
+  }
+
+  function handlePushItem(uri, msgBytes, out) {
+    if (Number(uri) !== 1400 || !msgBytes || !msgBytes.length) return;
+    try { parseMessageNotice(msgBytes, out); } catch (e) { /* 单条坏包丢弃 */ }
+  }
+
+  function parseHuyaDanmakuFrame(bytes) {
+    var out = [];
+    var cmd;
+    try { cmd = new TarsReader(bytes, 0).fieldsUntilEnd(); } catch (e) { return out; }
+    var type = Number(cmd[0]);
+    var data = cmd[1];
+    if (!data || !data.length) return out;
+    try {
+      if (type === 7) {
+        var push = new TarsReader(data, 0).fieldsUntilEnd();
+        handlePushItem(push[1], push[2], out);
+      } else if (type === 22) {
+        var v2 = new TarsReader(data, 0).fieldsUntilEnd();
+        var items = v2[1] || [];
+        for (var i = 0; i < items.length; i++) {
+          var it = items[i] || {};
+          handlePushItem(it[0], it[1], out);
+        }
+      }
+    } catch (e2) { /* 忽略 */ }
+    return out;
+  }
+
+  async function getDanmaku(payload) {
+    var roomId = String(payload.roomId || "");
+    var ids = await fetchDanmakuIds(roomId);
+    return {
+      args: {
+        roomId: ids.roomId,
+        yyid: ids.yyid,
+        tid: ids.tid,
+        sid: ids.sid,
+        presenterUid: ids.presenterUid
+      },
+      headers: {
+        "user-agent": UA,
+        "origin": "https://www.huya.com"
+      },
+      transport: {
+        kind: "websocket",
+        url: DANMAKU_WS_URL,
+        frameType: "binary"
+      },
+      runtime: { driver: "plugin_js_v1" }
+    };
+  }
+
+  function createDanmakuSession(payload) {
+    var a = payload.args || {};
+    var pickArg = function (k) { return String(a[k] || payload[k] || "0"); };
+    danmakuSessions[payload.connectionId] = {
+      yyid: pickArg("yyid"),
+      tid: pickArg("tid"),
+      sid: pickArg("sid"),
+      presenterUid: pickArg("presenterUid")
+    };
+    return { ok: true };
+  }
+
+  function onDanmakuOpen(payload) {
+    var session = danmakuSessions[payload.connectionId];
+    if (!session) return { ok: false };
+    return {
+      ok: true,
+      writes: [
+        { kind: "binary", bytesBase64: bytesToB64(buildJoinPacket(session)) },
+        { kind: "binary", bytesBase64: bytesToB64(buildRegisterGroupPacket(session)) }
+      ],
+      timer: { mode: "heartbeat", intervalMs: 30000 }
+    };
+  }
+
+  function onDanmakuTick(payload) {
+    return { writes: [{ kind: "binary", bytesBase64: DANMAKU_HEARTBEAT_B64 }] };
+  }
+
+  function onDanmakuFrame(payload) {
+    if (payload.frameType !== "binary" || !payload.bytesBase64) return {};
+    return { messages: parseHuyaDanmakuFrame(b64ToBytes(payload.bytesBase64)) };
+  }
+
+  function destroyDanmakuSession(payload) {
+    delete danmakuSessions[payload.connectionId];
+  }
 
   // ───────────────────────── 导出 ─────────────────────────
+
+  if (globalThis.__HUYA_TEST__) globalThis.__huyaInternals = { TarsWriter: TarsWriter, TarsReader: TarsReader, parseHuyaDanmakuFrame: parseHuyaDanmakuFrame, buildJoinPacket: buildJoinPacket, buildRegisterGroupPacket: buildRegisterGroupPacket };
 
   globalThis.LiveParsePlugin = {
     apiVersion: 1,
