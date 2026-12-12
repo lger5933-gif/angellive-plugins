@@ -20,7 +20,7 @@
 | bilibili | 2.0.0 | 原画 / 蓝光 / 4K（随直播间） | 超清 720P | `3d667c61a75337c4908ad8bba7b5492bc2813024238e459ef4f7e9f9c26f2ae6` |
 | douyu | 2.0.0 | 原画 1080P60 / 2K | 蓝光4M | `1707e0113abba149b9de99b5f2c757feb9b6f945fa460e19ef792a482c3c9961` |
 | douyin | 1.1.0 | 全画质 + 搜索 + 登录态取流 | 全画质（无搜索） | `37aeaf67be3f896f77f1347e40daa605482bad8d8478e9f0d89a0021ff5998e3` |
-| huya | 2.2.0 | 同左（虎牙不需要登录） | WUP 实时 Token + 端侧探测，只给能播的 FLV 线路 | `9a291e4df2b5dd6d0c353a0033eda6c0a7a0d0636f22f8897050de89ff84e443` |
+| huya | 2.3.0 | 同左（虎牙不需要登录） | WUP 实时 Token + 端侧探测，只给能播的 FLV 线路 | `9a291e4df2b5dd6d0c353a0033eda6c0a7a0d0636f22f8897050de89ff84e443` |
 
 ### 虎牙 v2.0.0（2026-12-11）
 
@@ -102,7 +102,7 @@ https://ghfast.top/https://raw.githubusercontent.com/lger5933-gif/angellive-plug
 | 直播状态 | ✅ | ✅ | ✅ | ✅ |
 | 播放 | ✅ FLV（逐档请求，服务端降档时按实际档位认领，不谎报画质） | ✅ HLS 优先（TX/HS + 网页端 TX），FLV 三路备选；最高档蓝光 8M 实测 1080p 真 60fps，网页端另有蓝光 20M（真 60fps） | ✅ 直连 FLV/HLS（按服务端实际下发的 rate 认领档位）；取流办法见下 | ✅ FLV + HLS（匿名 ttwid 可拿全部画质，含蓝光/原画） |
 | 分享链接解析 | ✅ `live.bilibili.com/<房间号>` | ✅ `huya.com/<房间号>` | ✅ `douyu.com/<房间号>` | ✅ `live.douyin.com/<房间号>` |
-| 弹幕 | ⚠️ 已实现，需在 App 内实测（见下） | ⚠️ v2.2.0 已实现（Tars 帧编解码已用合成包验证，wss 需在 App 内实测） | ✅ 已实现（建连包已验证，wss 需在 App 内实测） | ✅ 已实现（需在 App 内实测） |
+| 弹幕 | ⚠️ 已实现，需在 App 内实测（见下） | ⚠️ v2.2.0 起已实现（Tars 帧编解码已用合成包验证，wss 需在 App 内实测） | ✅ 已实现（建连包已验证，wss 需在 App 内实测） | ✅ 已实现（需在 App 内实测） |
 
 四个插件都**无需登录、不含任何 Cookie / token / 账号凭证**，全部走匿名接口。
 

@@ -1,4 +1,4 @@
-// AngelLive 虎牙直播插件 v2.2.0（v2.2.0 新增实时弹幕）（取流见 getPlayback 上方 v2.0.0 说明；旧方案保留为 getPlaybackLegacy 兜底）
+// AngelLive 虎牙直播插件 v2.3.0（v2.2.0 新增实时弹幕；v2.3.0 网页端全部画质档位）（取流见 getPlayback 上方 v2.0.0 说明；旧方案保留为 getPlaybackLegacy 兜底）
 // 参考: 订阅源 CatPaw 包（王二小放牛娃，index.js.md5）里的虎牙直播实现
 // （逐行核对过源码，见 README 的机制说明），结合 MoYuM/angellive-plugins 的插件结构。
 //
@@ -501,51 +501,88 @@
 
   var webStreamCache = {};
 
+  // v2.3.0：网页端 vMultiStreamInfo 的档位每个房间都不一样（如 2K=14000、蓝光10M=0、蓝光4M=4000），
+  // 旧版写死只认 0/20000/8000 三档并强行叫「蓝光30M/20M/8M」，导致 2K 等高档被丢掉、名称也不对。
+  // 现在按页面真实档位与名称全部列出（跳过 HDR），从高到低排序。
+  function webTierRank(name, rate) {
+    if (rate > 0) return rate;
+    var m = String(name || "").match(/(\d+(?:\.\d+)?)\s*M/i);
+    if (m) return Math.round(parseFloat(m[1]) * 1000);
+    return 99999; // 原画（不带 ratio）且名称里没有码率：视为最高
+  }
+
+  function pickWebHlsStream(streamList) {
+    var rank = { TX: 0, HS: 1, AL: 2 };
+    var usable = streamList.filter(function (s) { return s && s.sHlsUrl && s.sStreamName && (s.sHlsAntiCode || s.sFlvAntiCode); });
+    usable.sort(function (a, b) {
+      var ra = rank[a.sCdnType] === undefined ? 9 : rank[a.sCdnType];
+      var rb = rank[b.sCdnType] === undefined ? 9 : rank[b.sCdnType];
+      return ra - rb;
+    });
+    return usable[0] || null;
+  }
+
   async function fetchWebTxHls(roomId) {
-    // 返回网页端 TX 线的 HLS 档位（实测为真 60fps 的蓝光 30M / 20M / 8M）。
-    // 注意：蓝光 30M（ratio=0，源画质 2K）必须整个省略 ratio 参数，带 &ratio=0 会 404；
-    // 其余档位照常带 &ratio=<iBitRate>。2026-12-10 晚实测：不带 ratio 的蓝光 30M
-    // HLS 分片为 2560x1440、60/60 真 60fps；带 &ratio=0 则播放列表 404。
-    // v2.1.1：网页端 anticode（wsTime/wsSecret）有时效，不能跨次取流缓存，
-    // 否则重签/重连/再次进房拿到的是过期地址 → CDN 403 →「没有访问资源的许可」。
+    // 返回网页端 HLS 线路的全部档位（实测 2026-12-12：ratio=14000 的「2K」为 2560x1440 H.264 High）。
+    // 原画档（iBitRate=0）必须整个省略 ratio 参数，带 &ratio=0 会 404。
+    // 网页端 anticode（wsTime/wsSecret）只有几分钟有效，不能跨次取流缓存（v2.1.1）。
     var hit = webStreamCache[roomId];
-    if (hit && Date.now() - hit.at < 20000) return hit.result;
+    // 返回副本：verifyWebRoute 会改档位名称，不能改到缓存里的原对象
+    if (hit && Date.now() - hit.at < 20000) return hit.result ? JSON.parse(JSON.stringify(hit.result)) : null;
     var html = await httpGet("https://www.huya.com/" + roomId, { "user-agent": UA });
-    var streamList = extractJsonArray(html, "gameStreamInfoList");
+    var streamList = extractJsonArray(html, "gameStreamInfoList") || [];
     var bitRates = extractJsonArray(html, "vMultiStreamInfo") || [];
     var result = null;
-    if (streamList) {
-      for (var i = 0; i < streamList.length; i++) {
-        var s = streamList[i];
-        if (s.sCdnType !== "TX" || !s.sHlsUrl || !s.sStreamName || !s.sFlvAntiCode) continue;
-        var hlsBase = buildHlsBase(s.sHlsUrl);
-        var qualities = [];
-        var wanted = { 0: "蓝光30M", 20000: "蓝光20M", 8000: "蓝光8M" };
-        for (var j = 0; j < bitRates.length; j++) {
-          var br = bitRates[j];
-          var rate = br.iBitRate || 0;
-          if (!wanted[rate]) continue;
-          var url = hlsBase + s.sStreamName + ".m3u8?" + s.sFlvAntiCode;
-          if (rate !== 0) url += "&ratio=" + rate;
-          var wq = makeQuality(roomId, wanted[rate], rate, url, "hls");
-          // 网页端流按 Chrome UA 校验，播放也必须用同一个 UA（HYSDK UA 会被网页端 CDN 拒）
-          wq.userAgent = UA;
-          wq.headers = { "User-Agent": UA, "Referer": "https://www.huya.com/" };
-          // 切换清晰度时让宿主现签，避免用开播时的旧签名
-          wq.playbackHints = wq.playbackHints || {};
-          wq.playbackHints.selectionBehavior = "refreshOnSelect";
-          qualities.push(wq);
-        }
-        var qorder = { 0: 0, 20000: 1, 8000: 2 };
-        qualities.sort(function (a, b) { return qorder[a.qn] - qorder[b.qn]; });
-        if (qualities.length) {
-          result = { cdn: "HLS-WEB", displayName: "虎牙·HLS·网页端", qualitys: qualities };
-        }
-        break;
+    var s = pickWebHlsStream(streamList);
+    if (s) {
+      var hlsBase = buildHlsBase(s.sHlsUrl);
+      var anti = s.sHlsAntiCode || s.sFlvAntiCode;
+      var tiers = [];
+      var seenRate = {};
+      for (var j = 0; j < bitRates.length; j++) {
+        var br = bitRates[j] || {};
+        var name = String(br.sDisplayName || "");
+        var rate = Number(br.iBitRate || 0);
+        if (!name || name.indexOf("HDR") >= 0 || Number(br.iCompatibleFlag || 0) !== 0 || seenRate[rate]) continue;
+        seenRate[rate] = true;
+        tiers.push({ name: name, rate: rate, rank: webTierRank(name, rate) });
       }
+      if (!tiers.length) tiers.push({ name: "原画", rate: 0, rank: 99999 });
+      tiers.sort(function (a, b) { return b.rank - a.rank; });
+      var qualities = tiers.map(function (t) {
+        var url = hlsBase + s.sStreamName + ".m3u8?" + anti;
+        if (t.rate !== 0) url += "&ratio=" + t.rate;
+        var wq = makeQuality(roomId, t.name, t.rate, url, "hls");
+        // 网页端流按 Chrome UA 校验，播放也必须用同一个 UA（HYSDK UA 会被网页端 CDN 拒）
+        wq.userAgent = UA;
+        wq.headers = { "User-Agent": UA, "Referer": "https://www.huya.com/" };
+        wq.playbackHints = wq.playbackHints || {};
+        wq.playbackHints.selectionBehavior = "refreshOnSelect";
+        return wq;
+      });
+      result = { cdn: "HLS-WEB", displayName: "虎牙·HLS·网页端（" + (s.sCdnType || "CDN") + "）", qualitys: qualities };
     }
     webStreamCache[roomId] = { result: result, at: Date.now() };
-    return result;
+    return result ? JSON.parse(JSON.stringify(result)) : null;
+  }
+
+  // v2.3.0：逐档校验网页端 HLS，只丢掉真拉不到的档位（旧版只验第一档，第一档失败整条线路都丢）；
+  // 验不过的档位放到最后并标「（检测失败）」，仍可手动尝试。
+  async function verifyWebRoute(route) {
+    if (!route || !route.qualitys || !route.qualitys.length) return null;
+    var results = await Promise.all(route.qualitys.map(function (q) { return playlistOk(q.url); }));
+    var ok = [], bad = [];
+    route.qualitys.forEach(function (q, i) {
+      if (results[i]) {
+        ok.push(q);
+      } else {
+        q.title = q.title + "（检测失败）";
+        bad.push(q);
+      }
+    });
+    if (!ok.length) return null;
+    route.qualitys = ok.concat(bad);
+    return route;
   }
 
   // 校验一条 HLS 播放列表是否真的能拉到（HTTP 200 且是 m3u8）。
@@ -589,10 +626,9 @@
       webGroup = await fetchWebTxHls(rid);
     } catch (e) { /* 网页端不可用，走订阅兜底 */ }
     if (webGroup && webGroup.qualitys && webGroup.qualitys.length) {
-      if (await playlistOk(webGroup.qualitys[0].url)) {
-        return [webGroup];
-      }
-      // 网页端验不过（间歇 403），继续走订阅兜底。
+      var verified = await verifyWebRoute(webGroup);
+      if (verified) return [verified];
+      // 网页端各档都验不过（间歇 403），继续走订阅兜底。
     }
 
     // 兜底：订阅方式 HLS TX（最高蓝光 8M）。
@@ -1031,10 +1067,7 @@
     delete webStreamCache[rid];
     var webRoute = null;
     try {
-      var wg = await fetchWebTxHls(rid);
-      if (wg && wg.qualitys && wg.qualitys.length && await playlistOk(wg.qualitys[0].url)) {
-        webRoute = wg;
-      }
+      webRoute = await verifyWebRoute(await fetchWebTxHls(rid));
     } catch (e) { /* 网页端不可用，只出 FLV */ }
 
     // 1. 组候选：每个 CDN × uid 方案
@@ -1388,7 +1421,7 @@
 
   // ───────────────────────── 导出 ─────────────────────────
 
-  if (globalThis.__HUYA_TEST__) globalThis.__huyaInternals = { TarsWriter: TarsWriter, TarsReader: TarsReader, parseHuyaDanmakuFrame: parseHuyaDanmakuFrame, buildJoinPacket: buildJoinPacket, buildRegisterGroupPacket: buildRegisterGroupPacket };
+  if (globalThis.__HUYA_TEST__) globalThis.__huyaInternals = { TarsWriter: TarsWriter, TarsReader: TarsReader, parseHuyaDanmakuFrame: parseHuyaDanmakuFrame, buildJoinPacket: buildJoinPacket, buildRegisterGroupPacket: buildRegisterGroupPacket, fetchWebTxHls: fetchWebTxHls, verifyWebRoute: verifyWebRoute };
 
   globalThis.LiveParsePlugin = {
     apiVersion: 1,
